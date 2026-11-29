@@ -140,7 +140,7 @@ export const resolveHugoImagePath = (src) => {
  */
 export const HUGO_FIGURE_COMPONENT = {
   id: 'hugo-figure',
-  label: 'Figure (Hugo)',
+  label: 'Figure',
   collapsed: true,
   pattern: /{{[<%]\s*figure\s+([^>%]+?)\s*[>%]}}/,
   fromBlock: (match) => parseHugoArgs(match[1]),
@@ -214,7 +214,7 @@ export const HUGO_FIGURE_COMPONENT = {
  */
 export const HUGO_YOUTUBE_COMPONENT = {
   id: 'hugo-youtube',
-  label: 'YouTube (Hugo)',
+  label: 'YouTube',
   collapsed: true,
   pattern: /{{[<%]\s*youtube\s+([^>%]+?)\s*[>%]}}/,
   fromBlock: (match) => parseHugoArgs(match[1]),
@@ -243,7 +243,7 @@ export const HUGO_YOUTUBE_COMPONENT = {
  */
 export const HUGO_VIMEO_COMPONENT = {
   id: 'hugo-vimeo',
-  label: 'Vimeo (Hugo)',
+  label: 'Vimeo',
   collapsed: true,
   pattern: /{{[<%]\s*vimeo\s+([^>%]+?)\s*[>%]}}/,
   fromBlock: (match) => parseHugoArgs(match[1]),
@@ -288,7 +288,7 @@ const extractDailymotionId = (input) => {
  */
 export const HUGO_DAILYMOTION_COMPONENT = {
   id: 'hugo-dailymotion',
-  label: 'Dailymotion (Hugo)',
+  label: 'Dailymotion',
   collapsed: true,
   pattern: /{{[<%]\s*dailymotion\s+([^>%]+?)\s*[>%]}}/,
   fromBlock: (match) => parseHugoArgs(match[1]),
@@ -319,7 +319,7 @@ export const HUGO_DAILYMOTION_COMPONENT = {
  */
 export const HUGO_OPENBOOK_COMPONENT = {
   id: 'hugo-openbook',
-  label: 'OpenBook (Hugo)',
+  label: 'OpenBook',
   collapsed: true,
   pattern: /{{[<%]\s*openbook\s+([^>%]+?)\s*[>%]}}/,
   fromBlock: (match) => {
@@ -376,7 +376,7 @@ export const HUGO_OPENBOOK_COMPONENT = {
  */
 export const HUGO_ALTMETRIC_COMPONENT = {
   id: 'hugo-altmetric',
-  label: 'Altmetric (Hugo)',
+  label: 'Altmetric',
   collapsed: true,
   pattern: /{{[<%]\s*altmetric\s+([^>%]+?)\s*[>%]}}/,
   fromBlock: (match) => parseHugoArgs(match[1]),
@@ -465,7 +465,7 @@ const normalize3DmolArgs = (parsed) => {
  */
 export const HUGO_3DMOL_COMPONENT = {
   id: 'hugo-3dmol',
-  label: '3Dmol (Hugo)',
+  label: '3Dmol',
   collapsed: true,
   pattern: /{{[<%]\s*(?:3dmol|molecule)\s+([^>%]+?)\s*[>%]}}/,
   fromBlock: (match) => normalize3DmolArgs(parseHugoArgs(match[1])),
@@ -571,7 +571,7 @@ export const HUGO_3DMOL_COMPONENT = {
  */
 export const HUGO_GIST_COMPONENT = {
   id: 'hugo-gist',
-  label: 'GitHub Gist (Hugo)',
+  label: 'GitHub Gist',
   collapsed: true,
   pattern: /{{[<%]\s*gist\s+([^>%]+?)\s*[>%]}}/,
   fromBlock: (match) => parseHugoArgs(match[1]),
@@ -606,7 +606,7 @@ export const HUGO_GIST_COMPONENT = {
  */
 export const HUGO_HIGHLIGHT_COMPONENT = {
   id: 'hugo-highlight',
-  label: 'Highlight (Hugo)',
+  label: 'Highlight',
   collapsed: true,
   pattern:
     /{{[<%]\s*highlight\s+([a-zA-Z0-9_-]+)(?:\s+([^>%]*?))?\s*[>%]}}([\s\S]*?){{[<%]\s*\/highlight\s*[>%]}}/,

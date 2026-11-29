@@ -1,4 +1,4 @@
-import { existsSync, unlinkSync, writeFileSync } from 'fs';
+import { existsSync, realpathSync, unlinkSync, writeFileSync } from 'fs';
 import { writeFile } from 'fs/promises';
 import http from 'http';
 import { availableParallelism } from 'os';
@@ -46,8 +46,6 @@ const BROWSER_WORKERS = Math.max(Math.min(availableParallelism() - 1, 6), 1);
 const SHARED_RESOLVE = {
   alias: {
     $lib: path.resolve('./src/lib/'),
-    '@lexical/link': path.resolve('./node_modules/@lexical/link'),
-    '@lexical/utils': path.resolve('./node_modules/@lexical/utils'),
   },
   extensions: ['.js', '.svelte'],
 };
@@ -68,6 +66,7 @@ const SHARED_DEFINE = {
  * @returns {import('vite').PluginOption[]} Plugins.
  */
 const getSharedPlugins = ({ cdn = false } = {}) => [
+  overrideInsertLinkPlugin(),
   yamlToJS(),
   svelte({
     ...svelteConfig,
@@ -229,11 +228,18 @@ const overrideInsertLinkPlugin = () => {
   const targetPath = path.resolve(
     'src/lib/components/contents/details/fields/rich-text/insert-link-button.svelte',
   );
+  const menuTargetPath = path.resolve(
+    'src/lib/components/contents/details/fields/rich-text/insert-menu-button.svelte',
+  );
+  const uiPackagePath = realpathSync(path.resolve('node_modules/@sveltia/ui/package.json'));
 
   return {
     name: 'override-insert-link-button',
     enforce: 'pre',
     resolveId(id, importer) {
+      if (id === '@lexical/link' || id === '@lexical/utils') {
+        return this.resolve(id, uiPackagePath, { skipSelf: true });
+      }
       if (
         (importer &&
           importer.includes('text-editor/toolbar/text-editor-toolbar.svelte') &&
@@ -241,6 +247,14 @@ const overrideInsertLinkPlugin = () => {
         id.includes('text-editor/toolbar/insert-link-button.svelte')
       ) {
         return targetPath;
+      }
+      if (
+        (importer &&
+          importer.includes('text-editor/toolbar/text-editor-toolbar.svelte') &&
+          id.endsWith('insert-menu-button.svelte')) ||
+        id.includes('text-editor/toolbar/insert-menu-button.svelte')
+      ) {
+        return menuTargetPath;
       }
       return null;
     },
@@ -323,7 +337,6 @@ export default defineConfig({
     outDir: 'package/dist',
   },
   plugins: [
-    overrideInsertLinkPlugin(),
     shadowDraftPlugin(),
     ...getSharedPlugins({ cdn: true }),
     copyPackageFiles(),
