@@ -1,59 +1,78 @@
 import { getDuplicateFiles } from '$lib/services/assets';
+import { foldFileName, getGitHash } from '$lib/services/utils/file';
+import { createRawState, requestAnswer } from '$lib/services/utils/state.svelte';
 
 /**
- * @import { Asset } from '$lib/types/private';
+ * @import { Asset, DuplicatesRequest } from '$lib/types/private';
  */
 
 /**
- * @typedef {object} DuplicatesState
- * @property {number} count Number of duplicate files.
- * @property {string} name Name of the first duplicate file.
- * @property {boolean} showDialog Whether to show the duplicates dialog.
- * @property {(value: boolean | undefined) => void} resolve Function to resolve the promise.
+ * The pending request asking the user what to do with duplicate files, which the UI turns into a
+ * conflict resolution dialog. It’s `undefined` while no request is outstanding.
+ * @type {{ current: DuplicatesRequest | undefined }}
  */
-
-/** @type {DuplicatesState} */
-const DEFAULT_STATE = {
-  count: 0,
-  name: '',
-  showDialog: false,
-  // eslint-disable-next-line jsdoc/require-jsdoc
-  resolve: () => {},
-};
-
-/** @type {DuplicatesState} */
-export const duplicates = $state({ ...DEFAULT_STATE });
+export const duplicatesRequest = createRawState();
 
 /**
- * Check for duplicate files and ask the user if they want to replace them.
+ * The files of the latest duplicate check being read, which a newer check waits for, so that the
+ * requests are posted in the order the checks started.
+ * @type {Promise<unknown>}
+ */
+let lastCheck = Promise.resolve();
+
+/**
+ * Get the files whose names are taken by the listed assets, leaving out a file identical to the
+ * asset it shares a name with. That isn’t a conflict: the existing asset is selected instead of
+ * uploading the same file again.
+ * @param {File[]} files File list.
+ * @param {Asset[]} listedAssets Listed assets.
+ * @returns {Promise<File[]>} Files with a conflicting name.
+ */
+const getConflictingFiles = async (files, listedAssets) =>
+  (
+    await Promise.all(
+      getDuplicateFiles(files, listedAssets).map(async (file) => {
+        const name = foldFileName(file.name);
+        /** @type {string | undefined} */
+        let sha;
+
+        try {
+          sha = await getGitHash(file);
+        } catch {
+          // The file can’t be read any more; it’s reported once it’s processed
+          return file;
+        }
+
+        return listedAssets.some((a) => a.sha === sha && foldFileName(a.name) === name)
+          ? undefined
+          : file;
+      }),
+    )
+  ).filter((file) => !!file);
+
+/**
+ * Check for duplicate files and ask the user if they want to replace them. A file identical to the
+ * existing one doesn’t count. An earlier request still waiting for an answer is cancelled.
  * @param {object} args Arguments.
  * @param {File[]} args.files File list.
  * @param {Asset[]} args.listedAssets Listed assets.
  * @returns {Promise<boolean | undefined>} `true` if the user chooses to replace the existing file,
  * `false` if not, or `undefined` if the dialog is closed without making a choice. When there are no
- * duplicate files, it returns `false` immediately.
+ * duplicate files, it returns `false` without asking.
  */
 export const checkDuplicates = async ({ files, listedAssets }) => {
-  const dupFiles = getDuplicateFiles(files, listedAssets);
+  const previousCheck = lastCheck;
+  const reading = getConflictingFiles(files, listedAssets);
+
+  // A failed check mustn’t hold up the later ones
+  lastCheck = reading.catch(() => undefined);
+
+  const [, dupFiles] = await Promise.all([previousCheck, reading]);
   const count = dupFiles.length;
 
   if (!count) {
     return false;
   }
 
-  const { promise, resolve } = Promise.withResolvers();
-
-  Object.assign(duplicates, {
-    count,
-    name: dupFiles[0].name,
-    showDialog: true,
-    resolve,
-  });
-
-  const replace = await promise;
-
-  // Reset state
-  Object.assign(duplicates, { ...DEFAULT_STATE });
-
-  return replace;
+  return requestAnswer(duplicatesRequest, { count, name: dupFiles[0].name }, undefined);
 };

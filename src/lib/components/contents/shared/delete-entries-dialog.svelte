@@ -2,18 +2,23 @@
   import { _ } from '@sveltia/i18n';
   import { Alert, ConfirmationDialog, Toast } from '@sveltia/ui';
 
-  import { getAssetFolder } from '$lib/services/assets/folders';
+  import CascadeDeleteNote from '$lib/components/common/cascade-delete-note.svelte';
+  import { runCommit } from '$lib/services/backends/commit-prompt';
+  import { getErrorMessage } from '$lib/services/backends/git/shared/errors';
   import { selectedCollection } from '$lib/services/contents/collection';
   import {
     contentUpdatesToast,
     UPDATE_TOAST_DEFAULT_STATE,
   } from '$lib/services/contents/collection/data';
-  import { deleteEntries } from '$lib/services/contents/collection/data/delete';
   import { getListedCollections, selectedEntries } from '$lib/services/contents/collection/entries';
   import { listedEntries, listedUnpublishedEntries } from '$lib/services/contents/collection/view';
+  import {
+    EMPTY_CASCADE_DELETE_PLAN,
+    planCascadeDelete,
+  } from '$lib/services/contents/entry/relations/cascade/delete';
   import { entrySearchResults } from '$lib/services/search/entries';
-  import { workflowEnabled } from '$lib/services/workflow';
-  import { deleteWorkflowEntries, discardWorkflowEntries } from '$lib/services/workflow/save';
+  import { isDiscardableDraft, isWorkflowEnabled } from '$lib/services/workflow';
+  import { deleteOrDiscardEntries } from '$lib/services/workflow/delete';
 
   /**
    * @import { Asset, Entry, UnpublishedEntry } from '$lib/types/private';
@@ -28,24 +33,47 @@
   let { open = $bindable(false) } = $props();
 
   let showErrorToast = $state(false);
+  let errorMessage = $state('');
 
-  // Deleting an unpublished entry discards the draft instead of committing a deletion, so the two
-  // kinds of entries have to be handled separately
-  const draftEntries = $derived(
-    /** @type {UnpublishedEntry[]} */ (
-      selectedEntries.current.filter((entry) => 'workflow' in entry)
-    ),
+  // Deleting an unpublished entry that has never been published discards the draft instead of
+  // committing a deletion, so the two kinds of entries have to be handled separately. An entry with
+  // pending changes to a published version, which the list shows in place of that version, is
+  // deleted like a published one, as the entry editor does: discarding its pull request would leave
+  // the published version on the site
+  const { draftEntries, publishedEntries } = $derived.by(() => {
+    /** @type {UnpublishedEntry[]} */
+    const drafts = [];
+    /** @type {Entry[]} */
+    const published = [];
+
+    selectedEntries.current.forEach((entry) => {
+      if (isDiscardableDraft(entry)) {
+        drafts.push(/** @type {UnpublishedEntry} */ (entry));
+      } else {
+        published.push(entry);
+      }
+    });
+
+    return { draftEntries: drafts, publishedEntries: published };
+  });
+
+  // What the deletion means for the entries referencing the published ones through Relation fields.
+  // Only worked out while the dialog is open: it scans every entry that could hold a reference,
+  // which is too much to do on every change of the selection
+  const cascadePlan = $derived.by(() => {
+    const collection =
+      selectedCollection.current ??
+      (publishedEntries.length ? getListedCollections(publishedEntries[0])[0] : undefined);
+
+    return open && collection && publishedEntries.length
+      ? planCascadeDelete({ collection, entries: publishedEntries })
+      : EMPTY_CASCADE_DELETE_PLAN;
+  });
+
+  // Do not delete media files when deleting entries or drafts (they may be shared)
+  const publishedEntryAssets = $derived(
+    publishedEntries.map((entry) => ({ entry, assets: /** @type {Asset[]} */ ([]) })),
   );
-  const publishedEntries = $derived(
-    /** @type {Entry[]} */ (selectedEntries.current.filter((entry) => !('workflow' in entry))),
-  );
-
-  /**
-   * Do not delete media files when deleting entries or drafts (they may be shared).
-   * @type {(entry: Entry) => Asset[]}
-   */
-  const getEntryAssets = () => [];
-
   /** @type {Asset[]} */
   const associatedAssets = [];
 
@@ -54,47 +82,34 @@
    * for it.
    */
   const deleteSelectedEntries = async () => {
-    try {
-      if (draftEntries.length) {
-        await discardWorkflowEntries(draftEntries);
+    const collection =
+      selectedCollection.current ??
+      (publishedEntries.length ? getListedCollections(publishedEntries[0])[0] : undefined);
+
+    const { ok, cancelled, result, error } = await runCommit(() =>
+      deleteOrDiscardEntries({
+        drafts: draftEntries,
+        items: publishedEntryAssets,
+        collection,
+        // An entry with a pull request stays in it until it’s published or discarded, even if the
+        // collection has opted out of Editorial Workflow since, as in the entry editor
+        useWorkflow:
+          isWorkflowEnabled(collection) || publishedEntries.some((entry) => 'workflow' in entry),
+      }),
+    );
+
+    if (!ok) {
+      // The user has cancelled the commit at the commit message prompt, which isn’t a failure
+      if (!cancelled) {
+        errorMessage = getErrorMessage(error, 'deleting_entry_failed');
+        showErrorToast = true;
       }
-
-      if (publishedEntries.length) {
-        const canUseWorkflow =
-          workflowEnabled.current &&
-          (!!selectedCollection.current ||
-            publishedEntries.every((entry) => !!getListedCollections(entry)[0]));
-
-        if (canUseWorkflow) {
-          // Committing the removals straight to the configured branch would bypass review and be
-          // rejected outright when the branch is protected
-          // @see https://github.com/decaporg/decap-cms/issues/6610
-          await deleteWorkflowEntries(
-            publishedEntries.map((entry) => ({
-              entry,
-              collection: /** @type {any} */ (
-                selectedCollection.current ?? getListedCollections(entry)[0]
-              ),
-              assets: getEntryAssets(entry),
-            })),
-          );
-
-          contentUpdatesToast.current = {
-            ...UPDATE_TOAST_DEFAULT_STATE,
-            deleted: true,
-            deletionPending: true,
-            count: publishedEntries.length,
-          };
-        } else {
-          await deleteEntries(publishedEntries, associatedAssets);
-        }
-      }
-    } catch (/** @type {any} */ ex) {
-      showErrorToast = true;
-      // eslint-disable-next-line no-console
-      console.error(ex);
 
       return;
+    }
+
+    if (result) {
+      contentUpdatesToast.current = { ...UPDATE_TOAST_DEFAULT_STATE, ...result };
     }
 
     // Discarding a draft doesn’t change `listedEntries`, which is what normally resets the
@@ -107,6 +122,7 @@
   bind:open
   title={_('delete_entries', { values: { count: selectedEntries.current.length } })}
   okLabel={_('delete')}
+  okDisabled={!!cascadePlan.blockers.length}
   onOk={async () => {
     await deleteSelectedEntries();
   }}
@@ -117,26 +133,30 @@
   {@const all =
     selectedEntries.current.length > 1 &&
     selectedEntries.current.length === totalCount}
-  {_(
-    associatedAssets.length
-      ? all
-        ? 'confirm_deleting_all_entries_with_assets'
-        : 'confirm_deleting_selected_entries_with_assets'
-      : all
-        ? 'confirm_deleting_all_entries'
-        : 'confirm_deleting_selected_entries',
-    { values: { count: selectedEntries.current.length } },
-  )}
-  {#if draftEntries.length}
+  <!-- There’s nothing to confirm when the deletion is refused; the note explains why -->
+  {#if !cascadePlan.blockers.length}
     {_(
-      publishedEntries.length
-        ? 'workflow.deleting_unpublished_note_some'
-        : 'workflow.deleting_unpublished_note_all',
-      { values: { count: draftEntries.length } },
+      associatedAssets.length
+        ? all
+          ? 'confirm_deleting_all_entries_with_assets'
+          : 'confirm_deleting_selected_entries_with_assets'
+        : all
+          ? 'confirm_deleting_all_entries'
+          : 'confirm_deleting_selected_entries',
+      { values: { count: selectedEntries.current.length } },
     )}
+    {#if draftEntries.length}
+      {_(
+        publishedEntries.length
+          ? 'workflow.deleting_unpublished_note_some'
+          : 'workflow.deleting_unpublished_note_all',
+        { values: { count: draftEntries.length } },
+      )}
+    {/if}
   {/if}
+  <CascadeDeleteNote plan={cascadePlan} count={publishedEntries.length} />
 </ConfirmationDialog>
 
 <Toast bind:show={showErrorToast}>
-  <Alert status="error">{_('deleting_entry_failed')}</Alert>
+  <Alert status="error">{errorMessage}</Alert>
 </Toast>

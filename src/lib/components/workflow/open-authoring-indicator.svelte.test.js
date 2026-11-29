@@ -25,9 +25,9 @@ describe('OpenAuthoringIndicator', () => {
       const { container } = await render(OpenAuthoringIndicator, {});
 
       await expect
-        .element(page.getByRole('alert'))
+        .element(page.getByRole('status'))
         .toHaveTextContent(
-          'info Your changes are saved to your fork of this repository at “\u2068me/site\u2069” and reviewed before they go live.',
+          'info Information Your changes are saved to your fork of this repository at “\u2068me/site\u2069” and reviewed before they go live.',
         );
 
       // Dismissing hides the infobar
@@ -46,7 +46,7 @@ describe('OpenAuthoringIndicator', () => {
     try {
       await render(OpenAuthoringIndicator, {});
 
-      await expect.element(page.getByRole('alert')).toBeVisible();
+      await expect.element(page.getByRole('status')).toBeVisible();
       expect(page.getByRole('button', { name: 'View Fork' }).elements()).toHaveLength(0);
     } finally {
       forkedRepository.current = undefined;
@@ -57,7 +57,11 @@ describe('OpenAuthoringIndicator', () => {
     const open = vi.spyOn(window, 'open').mockImplementation(() => null);
 
     backendName.current = 'github';
-    Object.assign(repository, { repoURL: 'https://github.com/acme/site' });
+    Object.assign(repository, {
+      repoURL: 'https://github.com/acme/site',
+      owner: 'acme',
+      repo: 'site',
+    });
     forkedRepository.current = /** @type {any} */ ({ owner: 'me', repo: 'site' });
 
     try {
@@ -72,7 +76,7 @@ describe('OpenAuthoringIndicator', () => {
       await expect.poll(() => container.querySelector('.infobar')).toBeNull();
     } finally {
       open.mockRestore();
-      Object.assign(repository, { repoURL: '' });
+      Object.assign(repository, { repoURL: '', owner: '', repo: '' });
       forkedRepository.current = undefined;
     }
   });

@@ -1,9 +1,11 @@
 import { describe, expect, test, vi } from 'vitest';
 import { page } from 'vitest/browser';
 
+import { globalAssetFolder } from '$lib/services/assets/folders';
 import { env } from '$lib/services/user/env.svelte';
-import { initTestConfig } from '$lib/test/config';
-import { createMockDraft, renderWithDraft } from '$lib/test/draft';
+import { createMockAsset, createMockImageFile, initTestConfig, setAssets } from '$lib/test/config';
+import { createMockDraft } from '$lib/test/draft';
+import { renderFieldEditor } from '$lib/test/field.svelte';
 
 import ObjectEditor from './object-editor.svelte';
 
@@ -53,7 +55,8 @@ const blockField = {
  * @param {string} [options.locale] Locale to edit. Any other locale than `_default` enables i18n.
  * @param {Record<string, any>} [options.props] Props to override.
  * @param {Record<string, any>} [options.context] Any other Svelte context.
- * @returns {Promise<{ draft: any, container: HTMLElement }>} Draft and container.
+ * @returns {Promise<{ draft: any, container: HTMLElement, props: Record<string, any> }>} Draft,
+ * container and props, a `$state` that can be changed.
  */
 const renderEditor = async (
   fieldConfig,
@@ -71,22 +74,15 @@ const renderEditor = async (
     values: i18n ? { en: { ...values }, fr: { ...values } } : { _default: values },
   });
 
-  const { container } = await renderWithDraft(ObjectEditor, {
+  const { container, props: editorProps } = await renderFieldEditor(ObjectEditor, {
+    fieldConfig,
+    locale,
+    props: { required: fieldConfig.required ?? true, ...props },
     draft,
-    props: {
-      locale,
-      keyPath: fieldConfig.name,
-      typedKeyPath: fieldConfig.name,
-      fieldId: fieldConfig.name,
-      fieldLabel: fieldConfig.label ?? fieldConfig.name,
-      fieldConfig,
-      required: fieldConfig.required ?? true,
-      ...props,
-    },
     context,
   });
 
-  return { draft, container };
+  return { draft, container, props: editorProps };
 };
 
 /**
@@ -128,6 +124,27 @@ describe('ObjectEditor', () => {
     expect(page.getByRole('textbox').elements()).toHaveLength(2);
   });
 
+  test('is labelled by its summary only while one is shown', async () => {
+    await renderEditor(authorField, { 'author.name': 'Melvin' });
+
+    const group = page.getByRole('group').first();
+
+    await expect.element(group).not.toHaveAttribute('aria-labelledby');
+    await page.getByRole('button', { name: 'Collapse' }).click();
+    await expect.element(page.getByRole('group', { name: 'Melvin' })).toBeInTheDocument();
+  });
+
+  test('isn’t labelled by a summary that isn’t shown for a collapsed object', async () => {
+    const { container } = await renderEditor(
+      { ...authorField, collapsed: true },
+      { 'author.name': '', 'author.email': '' },
+    );
+
+    await expect.element(page.getByRole('button', { name: 'Expand' })).toBeInTheDocument();
+    expect(container.querySelector('.summary')).toBeNull();
+    expect(container.querySelector('.wrapper')).not.toHaveAttribute('aria-labelledby');
+  });
+
   test('starts collapsed when configured so', async () => {
     const { draft } = await renderEditor({ ...authorField, collapsed: true }, {});
 
@@ -166,6 +183,20 @@ describe('ObjectEditor', () => {
     await expect.element(page.getByRole('checkbox', { name: /Add\W+author/ })).toBeVisible();
   });
 
+  test('passes the typed key path on to the subfields', async () => {
+    const { container } = await renderEditor(
+      authorField,
+      { 'author.name': 'Melvin' },
+      { props: { typedKeyPath: 'posts.*.author' } },
+    );
+
+    // The typed key path locates a field-level media folder, so a list index must not end up in it
+    expect(container.querySelector('[data-key-path="author.name"]')).toHaveAttribute(
+      'data-typed-key-path',
+      'posts.*.author.name',
+    );
+  });
+
   test('picks a type for an object with variable types', async () => {
     const { draft } = await renderEditor(blockField, {});
 
@@ -184,6 +215,206 @@ describe('ObjectEditor', () => {
 
     await page.getByRole('button', { name: 'Remove' }).click();
     await expect.poll(() => getStoredValues(draft, 'block')).toEqual({});
+  });
+
+  test('shows the hint of the picked type unless read-only', async () => {
+    /** @type {ObjectField} */
+    const fieldConfig = {
+      ...blockField,
+      types: [{ ...blockField.types[0], hint: 'Keep it **short**.' }, blockField.types[1]],
+    };
+
+    const { container } = await renderEditor(fieldConfig, {
+      'block.type': 'hero',
+      'block.heading': '',
+    });
+
+    await expect
+      .poll(() => container.querySelector('.type-hint')?.textContent)
+      .toBe('Keep it short.');
+
+    const { container: readonly } = await renderEditor(
+      fieldConfig,
+      { 'block.type': 'hero', 'block.heading': '' },
+      { props: { readonly: true } },
+    );
+
+    expect(readonly.querySelector('.type-hint')).toBeNull();
+  });
+
+  test('shows the label and hint of the type in the locale of the pane', async () => {
+    /** @type {ObjectField} */
+    const fieldConfig = {
+      ...blockField,
+      i18n: true,
+      types: [
+        {
+          ...blockField.types[0],
+          label_localized: { fr: 'Bannière' },
+          hint: 'Keep it short.',
+          hint_localized: { fr: 'Soyez bref.' },
+        },
+        blockField.types[1],
+      ],
+    };
+
+    const { container } = await renderEditor(
+      fieldConfig,
+      { 'block.type': 'hero', 'block.heading': '' },
+      { locale: 'fr' },
+    );
+
+    await expect
+      .element(page.getByRole('button', { name: 'Collapse' }))
+      .toHaveTextContent('expand_more Bannière');
+    expect(container.querySelector('.type-hint')).toHaveTextContent('Soyez bref.');
+  });
+
+  test('keeps the focus in the field as a type is picked and removed', async () => {
+    await renderEditor(blockField, {});
+
+    await page.getByRole('button', { name: /Add\W+block/ }).click();
+    await page.getByRole('menuitem', { name: 'Hero' }).click();
+
+    // The Add button is gone, so the expander of the object takes the focus
+    await expect.element(page.getByRole('button', { name: 'Collapse' })).toHaveFocus();
+    // It stays there once the menu has closed
+    await expect.poll(() => document.querySelector('[role="menu"]')).toBeNull();
+    await expect.element(page.getByRole('button', { name: 'Collapse' })).toHaveFocus();
+
+    // The Remove button is gone along with the object, so the Restore button takes the focus
+    await page.getByRole('button', { name: 'Remove' }).click();
+    await expect.element(page.getByRole('button', { name: 'Restore' })).toHaveFocus();
+
+    // The Restore button is gone along with the notice, so the expander takes the focus again
+    await page.getByRole('button', { name: 'Restore' }).click();
+    await expect.element(page.getByRole('button', { name: 'Collapse' })).toHaveFocus();
+  });
+
+  test('restores an object with variable types', async () => {
+    const { draft } = await renderEditor(blockField, {
+      'block.type': 'hero',
+      'block.heading': 'Welcome',
+    });
+
+    await page.getByRole('button', { name: 'Remove' }).click();
+    await expect.poll(() => getStoredValues(draft, 'block')).toEqual({});
+    await expect.element(page.getByRole('status')).toMatchTextContent('Item removed.');
+    // Another type can be picked instead
+    await expect.element(page.getByRole('button', { name: /Add\W+block/ })).toBeVisible();
+
+    await page.getByRole('button', { name: 'Restore' }).click();
+    await expect
+      .poll(() => getStoredValues(draft, 'block'))
+      .toEqual({ 'block.type': 'hero', 'block.heading': 'Welcome' });
+    // The placeholder enabling validation is gone along with the notice
+    expect('block' in draft.currentValues._default).toBe(false);
+    expect(page.getByRole('status').elements()).toHaveLength(0);
+  });
+
+  test('restores an optional object removed with the checkbox', async () => {
+    const { draft } = await renderEditor(
+      { ...authorField, required: false },
+      { 'author.name': 'Melvin', 'author.email': 'melvin@example.com' },
+    );
+
+    const checkbox = page.getByRole('checkbox', { name: /Add\W+Author/ });
+    const restoreButton = page.getByRole('button', { name: 'Restore' });
+
+    await checkbox.click();
+    await expect.poll(() => getStoredValues(draft, 'author')).toEqual({});
+    await expect.element(restoreButton).toBeVisible();
+
+    await restoreButton.click();
+    await expect
+      .poll(() => getStoredValues(draft, 'author'))
+      .toEqual({ 'author.name': 'Melvin', 'author.email': 'melvin@example.com' });
+    await expect.element(checkbox).toBeChecked();
+    await expect.element(page.getByRole('button', { name: 'Collapse' })).toHaveFocus();
+    expect(restoreButton.elements()).toHaveLength(0);
+
+    // Once the object is added again, only what was removed after that can be restored
+    await checkbox.click();
+    await expect.element(restoreButton).toBeVisible();
+    await checkbox.click();
+    await expect.poll(() => restoreButton.elements()).toHaveLength(0);
+    await page.getByRole('group', { name: /name/ }).getByRole('textbox').fill('Elsie');
+    await checkbox.click();
+    await restoreButton.click();
+    await expect
+      .poll(() => getStoredValues(draft, 'author'))
+      .toEqual({ 'author.name': 'Elsie', 'author.email': '' });
+  });
+
+  test('restores an object to where it has moved, e.g. along with a list item', async () => {
+    const { draft, props } = await renderEditor(
+      { ...authorField, required: false },
+      { 'author.name': 'Melvin' },
+    );
+
+    await page.getByRole('checkbox', { name: /Add\W+Author/ }).click();
+    await expect.poll(() => getStoredValues(draft, 'author')).toEqual({});
+
+    // The list item holding the object has moved up
+    props.keyPath = 'writer';
+    await page.getByRole('button', { name: 'Restore' }).click();
+    await expect.poll(() => getStoredValues(draft, 'writer')).toEqual({ 'writer.name': 'Melvin' });
+    expect(getStoredValues(draft, 'author')).toEqual({});
+  });
+
+  test('restores an optional object without a header within a single-subfield list', async () => {
+    const { draft } = await renderEditor(
+      { ...authorField, required: false },
+      { 'author.name': 'Melvin' },
+      {
+        context: {
+          'field-editor': { fieldContext: 'single-subfield-list-field', parentComponentNames: [] },
+        },
+      },
+    );
+
+    await page.getByRole('checkbox', { name: /Add\W+Author/ }).click();
+    await page.getByRole('button', { name: 'Restore' }).click();
+    await expect.poll(() => getStoredValues(draft, 'author')).toEqual({ 'author.name': 'Melvin' });
+  });
+
+  test('can’t restore an object once read-only, or in another locale', async () => {
+    const { draft, props } = await renderEditor(
+      { ...authorField, required: false },
+      { 'author.name': 'Melvin' },
+      { locale: 'en' },
+    );
+
+    await page.getByRole('checkbox', { name: /Add\W+Author/ }).click();
+    await expect.poll(() => draft.currentValues.en['author.name']).toBeUndefined();
+
+    props.readonly = true;
+    await expect.element(page.getByRole('button', { name: 'Restore' })).toBeDisabled();
+    props.readonly = false;
+
+    // The French object is gone as well, but it wasn’t removed here
+    delete draft.currentValues.fr['author.name'];
+    props.locale = 'fr';
+    await expect
+      .poll(() => page.getByRole('button', { name: 'Restore' }).elements())
+      .toHaveLength(0);
+  });
+
+  test('picks a type without a header within a single-subfield list', async () => {
+    const { draft } = await renderEditor(
+      blockField,
+      {},
+      {
+        context: {
+          'field-editor': { fieldContext: 'single-subfield-list-field', parentComponentNames: [] },
+        },
+      },
+    );
+
+    await page.getByRole('button', { name: /Add\W+block/ }).click();
+    await page.getByRole('menuitem', { name: 'Hero' }).click();
+    await expect.poll(() => getStoredValues(draft, 'block')['block.type']).toBe('hero');
+    await expect.element(page.getByRole('textbox', { name: 'heading' })).toBeVisible();
   });
 
   test('summarizes a typed object with the type’s summary, or the field’s', async () => {
@@ -215,12 +446,8 @@ describe('ObjectEditor', () => {
     }
   });
 
-  test('can’t add an optional object in a locale whose values follow the default locale', async () => {
-    await renderEditor(
-      { ...authorField, required: false, i18n: 'duplicate' },
-      {},
-      { locale: 'fr' },
-    );
+  test('can’t add or remove an object when read-only', async () => {
+    await renderEditor({ ...authorField, required: false }, {}, { props: { readonly: true } });
 
     await expect.element(page.getByRole('checkbox', { name: /Add\W+Author/ })).toBeDisabled();
   });
@@ -297,17 +524,44 @@ describe('ObjectEditor', () => {
     expect(container.querySelector('.wrapper')).not.toBeNull();
   });
 
-  test('has nothing to edit in another locale when not localized', async () => {
+  test('is read-only in a locale where its parent duplicates the default locale values', async () => {
+    /** @type {ObjectField} */
+    const parentField = {
+      name: 'outer',
+      widget: 'object',
+      i18n: 'duplicate',
+      fields: [{ ...authorField, required: false }],
+    };
+
+    // The parent field is looked up in the site configuration
+    await initTestConfig({
+      i18n: { structure: 'multiple_folders', locales: ['en', 'fr'], default_locale: 'en' },
+      collections: [
+        {
+          name: 'posts',
+          label: 'Posts',
+          folder: 'content/posts',
+          i18n: true,
+          fields: [parentField],
+        },
+      ],
+    });
+
     const { container } = await renderEditor(
-      authorField,
-      { 'author.name': 'Melvin', 'author.email': '' },
-      { locale: 'fr' },
+      { ...authorField, required: false },
+      { 'outer.author.name': 'Melvin', 'outer.author.email': '' },
+      {
+        locale: 'fr',
+        props: { keyPath: 'outer.author', typedKeyPath: 'outer.author' },
+      },
     );
 
-    await new Promise((resolve) => {
-      setTimeout(resolve, 100);
-    });
-    expect(container.querySelector('.wrapper')).toBeNull();
+    // The values are shown, like those of a subfield with its own `duplicate` option
+    await expect.poll(() => container.querySelector('.wrapper')).not.toBeNull();
+    await expect.element(page.getByRole('textbox', { name: 'name' })).toHaveValue('Melvin');
+    await expect
+      .element(page.getByRole('textbox', { name: 'name' }))
+      .toHaveAttribute('aria-readonly', 'true');
   });
 
   test('hides the header within a single-subfield list', async () => {
@@ -333,7 +587,7 @@ describe('ObjectEditor', () => {
 
       await expect.element(page.getByRole('alert')).toBeVisible();
       expect(warn).toHaveBeenCalledWith(
-        expect.stringContaining('The type key is not found in the object'),
+        expect.stringMatching(/^Object field block: The type key is not found in the object/),
       );
     } finally {
       warn.mockRestore();
@@ -349,17 +603,109 @@ describe('ObjectEditor', () => {
       await expect
         .element(page.getByRole('alert'))
         .toHaveTextContent(
-          'warning This item can’t be displayed due to an unknown type. Check the browser console for details.',
+          'warning Warning This item can’t be displayed due to an unknown type. Check the browser console for details.',
         );
-      expect(container.querySelector('.wrapper')).toHaveClass('unknown-type');
+      expect(container.querySelector('.wrapper')).toHaveClass('object-unknown-type');
       expect(warn).toHaveBeenCalledWith(expect.stringContaining('“video” type is not defined'));
 
-      // There are no subfields to collapse
-      await page.getByRole('button', { name: 'Collapse' }).click();
-      await expect.element(page.getByRole('alert')).toBeVisible();
+      // There are no subfields to collapse, so the header has no expander
+      expect(page.getByRole('button', { name: /^(Collapse|Expand)$/ }).elements()).toHaveLength(0);
       expect(draft.expanderStates._['block#']).toBe(true);
     } finally {
       warn.mockRestore();
     }
+  });
+
+  test('isn’t labelled by a summary while collapsed with an unknown type', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    try {
+      const { draft, container } = await renderEditor(
+        { ...blockField, collapsed: true },
+        { 'block.type': 'video' },
+      );
+
+      await expect.poll(() => draft.expanderStates._['block#']).toBe(false);
+      await expect.element(page.getByRole('alert')).toBeVisible();
+      expect(container.querySelector('.wrapper')).not.toHaveAttribute('aria-labelledby');
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  /** @type {ObjectField} */
+  const heroField = {
+    name: 'hero',
+    widget: 'object',
+    summary: '{{fields.caption}}',
+    thumbnail: 'media',
+    fields: [
+      { name: 'media', widget: 'file' },
+      { name: 'caption', widget: 'string' },
+    ],
+  };
+
+  /**
+   * Load the site configuration and assets the thumbnail is looked up in.
+   */
+  const initThumbnailConfig = async () => {
+    await initTestConfig({
+      collections: [
+        { name: 'posts', label: 'Posts', folder: 'content/posts', fields: [heroField] },
+      ],
+    });
+    setAssets([
+      createMockAsset({
+        name: 'photo.png',
+        file: await createMockImageFile(),
+        asset: { folder: globalAssetFolder.current },
+      }),
+      createMockAsset({ name: 'notes.docx', asset: { folder: globalAssetFolder.current } }),
+    ]);
+  };
+
+  test('shows the thumbnail of a collapsed object', async () => {
+    await initThumbnailConfig();
+
+    const { draft, container } = await renderEditor(heroField, {
+      'hero.media': '/static/uploads/photo.png',
+      'hero.caption': 'A photo',
+    });
+
+    await page.getByRole('button', { name: 'Collapse' }).click();
+    await expect.poll(() => draft.expanderStates._['hero#']).toBe(false);
+    await expect
+      .poll(() => container.querySelector('.summary img')?.getAttribute('src'))
+      .toMatch(/^blob:/);
+    expect(container.querySelector('.summary')).toHaveTextContent('A photo');
+  });
+
+  test('shows the thumbnail without a summary', async () => {
+    await initThumbnailConfig();
+
+    const { draft, container } = await renderEditor(
+      { ...heroField, summary: undefined },
+      { 'hero.media': '/static/uploads/photo.png', 'hero.caption': '' },
+    );
+
+    await page.getByRole('button', { name: 'Collapse' }).click();
+    await expect.poll(() => draft.expanderStates._['hero#']).toBe(false);
+    await expect
+      .poll(() => container.querySelector('.summary img')?.getAttribute('src'))
+      .toMatch(/^blob:/);
+  });
+
+  test('shows no thumbnail for a file that has none', async () => {
+    await initThumbnailConfig();
+
+    const { draft, container } = await renderEditor(heroField, {
+      'hero.media': '/static/uploads/notes.docx',
+      'hero.caption': 'Notes',
+    });
+
+    await page.getByRole('button', { name: 'Collapse' }).click();
+    await expect.poll(() => draft.expanderStates._['hero#']).toBe(false);
+    expect(container.querySelector('.summary')).toHaveTextContent('Notes');
+    expect(container.querySelector('.summary img')).toBeNull();
   });
 });

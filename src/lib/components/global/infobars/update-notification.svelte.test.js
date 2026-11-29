@@ -26,6 +26,15 @@ describe('UpdateNotification', () => {
     expect(isUpdateAvailable).not.toHaveBeenCalled();
   });
 
+  test('shows nothing in the npm build, which is updated with the package manager', async () => {
+    vi.stubEnv('DEV', false);
+    vi.stubEnv('NPM_BUILD', 'true');
+
+    await render(UpdateNotification);
+
+    expect(isUpdateAvailable).not.toHaveBeenCalled();
+  });
+
   test('checks for updates periodically in production, and offers to reload', async () => {
     vi.stubEnv('DEV', false);
     vi.mocked(isUpdateAvailable).mockResolvedValue(false);
@@ -39,8 +48,10 @@ describe('UpdateNotification', () => {
     // The notification is shown a while after an update is found
     vi.mocked(isUpdateAvailable).mockResolvedValue(true);
     await expect
-      .element(page.getByRole('alert'))
-      .toHaveTextContent('info The latest version of Sveltia CMS is available. Update Now');
+      .element(page.getByRole('status'))
+      .toHaveTextContent(
+        'info Information The latest version of Sveltia CMS is available. Update Now',
+      );
 
     // The checks stop once the component is gone
     unmount();

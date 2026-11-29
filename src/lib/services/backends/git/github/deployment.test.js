@@ -8,15 +8,22 @@ import {
 import { repository } from '$lib/services/backends/git/github/repository';
 import { fetchAPI, fetchGraphQL } from '$lib/services/backends/git/shared/api';
 import { cmsConfig } from '$lib/services/config';
+import { createMockDeployTarget } from '$lib/test/factories';
 
 // Mock dependencies
 vi.mock('$lib/services/backends/git/github/repository');
 vi.mock('$lib/services/backends/git/shared/api');
 vi.mock('$lib/services/config', () => ({ cmsConfig: { current: undefined } }));
 
+// Shared across module reloads, so a test can switch the signed-in token
+const mockUser = vi.hoisted(() => ({ account: /** @type {any} */ ({ token: 'token-1' }) }));
+
+vi.mock('$lib/services/user/account.svelte', () => ({ user: mockUser }));
+
 /**
  * Build a `repository` payload with one aliased commit per entry.
- * @param {Record<string, any>[]} commits Commit objects, in alias order.
+ * @param {(Record<string, any> | null)[]} commits Commit objects, in alias order, `null` for a
+ * commit the API couldn’t return.
  * @returns {Record<string, any>} GraphQL response.
  */
 const createCommitResponse = (commits) => ({
@@ -26,6 +33,7 @@ const createCommitResponse = (commits) => ({
 describe('GitHub deployment service', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockUser.account = { token: 'token-1' };
     Object.assign(repository, {
       owner: 'test-owner',
       repo: 'test-repo',
@@ -83,21 +91,17 @@ describe('GitHub deployment service', () => {
 
       await expect(fetchBranchHeadSHA()).resolves.toBeUndefined();
     });
+
+    test('sends no request before the default branch is known', async () => {
+      // The query would otherwise be sent without the `$branch` variable it requires, and fail
+      repository.branch = undefined;
+
+      await expect(fetchBranchHeadSHA()).resolves.toBeUndefined();
+      expect(fetchGraphQL).not.toHaveBeenCalled();
+    });
   });
 
   describe('fetchDeployments', () => {
-    /**
-     * Create a deploy target.
-     * @param {object} [overrides] Properties to override.
-     * @returns {any} Target.
-     */
-    const createTarget = (overrides = {}) => ({
-      sha: 'abc123',
-      branch: 'cms/posts/hello',
-      kind: 'preview',
-      ...overrides,
-    });
-
     /**
      * Answer every request with one commit carrying whichever sources the test supplies. All three
      * are asked for together, so a single response covers them.
@@ -113,14 +117,14 @@ describe('GitHub deployment service', () => {
     });
 
     test('skips a target without a commit SHA', async () => {
-      await expect(fetchDeployments([createTarget({ sha: '' })])).resolves.toEqual({});
+      await expect(fetchDeployments([createMockDeployTarget({ sha: '' })])).resolves.toEqual({});
       expect(fetchGraphQL).not.toHaveBeenCalled();
     });
 
     test('asks for every source in a single request', async () => {
       respondWith({});
 
-      await fetchDeployments([createTarget()]);
+      await fetchDeployments([createMockDeployTarget()]);
 
       expect(fetchGraphQL).toHaveBeenCalledTimes(1);
 
@@ -144,7 +148,7 @@ describe('GitHub deployment service', () => {
         },
       });
 
-      const result = await fetchDeployments([createTarget()]);
+      const result = await fetchDeployments([createMockDeployTarget()]);
 
       expect(result.abc123).toEqual({
         state: 'ready',
@@ -166,7 +170,7 @@ describe('GitHub deployment service', () => {
         },
       });
 
-      const result = await fetchDeployments([createTarget()]);
+      const result = await fetchDeployments([createMockDeployTarget()]);
 
       expect(result.abc123).toEqual(
         expect.objectContaining({ state: 'ready', url: 'https://preview.vercel.app' }),
@@ -185,7 +189,7 @@ describe('GitHub deployment service', () => {
         },
       });
 
-      const result = await fetchDeployments([createTarget()]);
+      const result = await fetchDeployments([createMockDeployTarget()]);
 
       expect(result.abc123).toEqual({ state: 'unknown', checkedTime: expect.any(Number) });
     });
@@ -203,7 +207,7 @@ describe('GitHub deployment service', () => {
         deployments: { nodes: [{ environment: null, latestStatus: null }] },
       });
 
-      const result = await fetchDeployments([createTarget()]);
+      const result = await fetchDeployments([createMockDeployTarget()]);
 
       expect(result.abc123).toEqual({
         state: 'pending',
@@ -218,7 +222,7 @@ describe('GitHub deployment service', () => {
         deployments: { nodes: [{ environment: null, latestStatus: { state: 'QUEUED' } }] },
       });
 
-      const result = await fetchDeployments([createTarget()]);
+      const result = await fetchDeployments([createMockDeployTarget()]);
 
       expect(result.abc123).toEqual(
         expect.objectContaining({ state: 'pending', url: undefined, context: '' }),
@@ -228,7 +232,7 @@ describe('GitHub deployment service', () => {
     test('returns unknown when no source reports anything', async () => {
       respondWith({});
 
-      const result = await fetchDeployments([createTarget()]);
+      const result = await fetchDeployments([createMockDeployTarget()]);
 
       expect(result.abc123).toEqual({ state: 'unknown', checkedTime: expect.any(Number) });
     });
@@ -260,7 +264,7 @@ describe('GitHub deployment service', () => {
         },
       });
 
-      const result = await fetchDeployments([createTarget()]);
+      const result = await fetchDeployments([createMockDeployTarget()]);
 
       expect(result.abc123).toEqual(
         expect.objectContaining({
@@ -292,7 +296,7 @@ describe('GitHub deployment service', () => {
         },
       });
 
-      const result = await fetchDeployments([createTarget()]);
+      const result = await fetchDeployments([createMockDeployTarget()]);
 
       // The build state is still worth reporting; a dashboard link is not somewhere to send anyone
       expect(result.abc123).toEqual(expect.objectContaining({ state: 'ready', url: undefined }));
@@ -318,7 +322,7 @@ describe('GitHub deployment service', () => {
         },
       });
 
-      const result = await fetchDeployments([createTarget()]);
+      const result = await fetchDeployments([createMockDeployTarget()]);
 
       expect(result.abc123).toEqual(
         expect.objectContaining({
@@ -349,7 +353,7 @@ describe('GitHub deployment service', () => {
         },
       });
 
-      const result = await fetchDeployments([createTarget()]);
+      const result = await fetchDeployments([createMockDeployTarget()]);
 
       expect(result.abc123).toEqual(expect.objectContaining({ state: 'pending', url: undefined }));
     });
@@ -383,7 +387,7 @@ describe('GitHub deployment service', () => {
         },
       });
 
-      const result = await fetchDeployments([createTarget()]);
+      const result = await fetchDeployments([createMockDeployTarget()]);
 
       expect(result.abc123).toEqual(
         expect.objectContaining({ state: 'ready', url: undefined, context: '' }),
@@ -412,7 +416,7 @@ describe('GitHub deployment service', () => {
         },
       });
 
-      const result = await fetchDeployments([createTarget()]);
+      const result = await fetchDeployments([createMockDeployTarget()]);
 
       expect(result.abc123.url).toBe('https://ready.example.com');
     });
@@ -425,8 +429,8 @@ describe('GitHub deployment service', () => {
       });
 
       const result = await fetchDeployments([
-        createTarget({ branch: 'cms/posts/a' }),
-        createTarget({ branch: 'cms/posts/b' }),
+        createMockDeployTarget({ branch: 'cms/posts/a' }),
+        createMockDeployTarget({ branch: 'cms/posts/b' }),
       ]);
 
       const [query] = vi.mocked(fetchGraphQL).mock.calls[0];
@@ -440,7 +444,7 @@ describe('GitHub deployment service', () => {
       vi.mocked(fetchGraphQL).mockResolvedValue({ repository: {} });
 
       const targets = Array.from({ length: 21 }, (_, index) =>
-        createTarget({ sha: `sha${index}` }),
+        createMockDeployTarget({ sha: `sha${index}` }),
       );
 
       await fetchDeployments(targets);
@@ -499,7 +503,7 @@ describe('GitHub deployment service', () => {
           ]);
         });
 
-        const result = await run([createTarget()]);
+        const result = await run([createMockDeployTarget()]);
 
         expect(result.abc123).toEqual(
           expect.objectContaining({ state: 'ready', url: 'https://preview.netlify.app' }),
@@ -521,16 +525,344 @@ describe('GitHub deployment service', () => {
           return createCommitResponse([{}]);
         });
 
-        await run([createTarget()]);
+        await run([createMockDeployTarget()]);
 
         const firstRound = vi.mocked(request).mock.calls.length;
 
         vi.mocked(request).mockClear();
-        await run([createTarget({ sha: 'def456' })]);
+        await run([createMockDeployTarget({ sha: 'def456' })]);
 
         // The first round paid for the failed combined attempt; the next goes straight to three
         expect(firstRound).toBe(4);
         expect(vi.mocked(request).mock.calls.length).toBe(3);
+
+        // Another token tries the combined query again
+        mockUser.account = { token: 'another-token' };
+        vi.mocked(request).mockClear();
+        await run([createMockDeployTarget({ sha: 'ghi789' })]);
+
+        expect(isCombined(vi.mocked(request).mock.calls[0][0])).toBe(true);
+
+        warn.mockRestore();
+      });
+    });
+
+    describe('when the token can’t read some of the sources', () => {
+      /**
+       * Load the module afresh, so the sources remembered by one test don’t leak into another.
+       * @returns {Promise<any>} The function under test and the request helper it will use.
+       */
+      const loadFresh = async () => {
+        vi.resetModules();
+
+        const api = await import('$lib/services/backends/git/shared/api');
+        const module = await import('$lib/services/backends/git/github/deployment');
+
+        return { run: module.fetchDeployments, request: api.fetchGraphQL };
+      };
+
+      /**
+       * Build the error `fetchGraphQL` throws for a response with partial data, as GitHub gives
+       * when a fine-grained token asks for check suites it isn’t allowed to read.
+       * @param {Record<string, any>} data Partial data.
+       * @param {Record<string, any>[]} errors GraphQL errors.
+       * @returns {Error} Error.
+       */
+      const createPartialError = (data, errors) =>
+        new Error('Server responded with an error', {
+          cause: { status: 200, message: 'Forbidden', errors, data },
+        });
+
+      const forbiddenChecks = {
+        type: 'FORBIDDEN',
+        path: ['repository', 'commit_0', 'checkSuites', 'nodes', 0],
+        message: 'Resource not accessible by personal access token',
+      };
+
+      const statusCommit = {
+        status: {
+          contexts: [
+            {
+              context: 'Deploy preview',
+              state: 'SUCCESS',
+              targetUrl: 'https://preview.example.com',
+            },
+          ],
+        },
+        deployments: { nodes: [] },
+        checkSuites: { nodes: [null] },
+      };
+
+      test('keeps the sources that answered from the partial response', async () => {
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+        const { run, request } = await loadFresh();
+
+        vi.mocked(request).mockRejectedValue(
+          createPartialError(createCommitResponse([statusCommit]), [forbiddenChecks]),
+        );
+
+        const result = await run([createMockDeployTarget()]);
+
+        expect(result.abc123).toEqual(
+          expect.objectContaining({ state: 'ready', url: 'https://preview.example.com' }),
+        );
+
+        // No request per source is needed
+        expect(request).toHaveBeenCalledTimes(1);
+        expect(warn).toHaveBeenCalledWith('Failed to fetch the deployment info from checks.', [
+          { ...forbiddenChecks, index: 0 },
+        ]);
+
+        warn.mockRestore();
+      });
+
+      test('leaves a forbidden source out of later queries for the same token', async () => {
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+        const { run, request } = await loadFresh();
+
+        vi.mocked(request).mockRejectedValueOnce(
+          createPartialError(createCommitResponse([statusCommit]), [forbiddenChecks]),
+        );
+
+        await run([createMockDeployTarget()]);
+
+        vi.mocked(request).mockClear();
+        vi.mocked(request).mockResolvedValue(createCommitResponse([statusCommit]));
+
+        const result = await run([createMockDeployTarget({ sha: 'def456' })]);
+        const [query] = vi.mocked(request).mock.calls[0];
+
+        expect(request).toHaveBeenCalledTimes(1);
+        expect(query).not.toContain('checkSuites(');
+        expect(query).toContain('status {');
+        expect(query).toContain('deployments(');
+        expect(result.def456).toEqual(expect.objectContaining({ state: 'ready' }));
+
+        // Signing in with another token asks for check suites again
+        mockUser.account = { token: 'token-2' };
+        vi.mocked(request).mockClear();
+        await run([createMockDeployTarget({ sha: 'ghi789' })]);
+
+        expect(vi.mocked(request).mock.calls[0][0]).toContain('checkSuites(');
+
+        warn.mockRestore();
+      });
+
+      test('keeps the readable nodes next to one that couldn’t be read', async () => {
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+        const { run, request } = await loadFresh();
+
+        const checkCommit = {
+          checkSuites: {
+            nodes: [
+              null,
+              {
+                checkRuns: {
+                  nodes: [
+                    {
+                      name: 'Deploy preview',
+                      status: 'COMPLETED',
+                      conclusion: 'SUCCESS',
+                      detailsUrl: 'https://preview.example.com',
+                    },
+                  ],
+                },
+              },
+            ],
+          },
+        };
+
+        vi.mocked(request).mockRejectedValue(
+          createPartialError(createCommitResponse([checkCommit]), [forbiddenChecks]),
+        );
+
+        const result = await run([createMockDeployTarget()]);
+
+        expect(result.abc123).toEqual(
+          expect.objectContaining({ state: 'ready', url: 'https://preview.example.com' }),
+        );
+
+        warn.mockRestore();
+      });
+
+      test('doesn’t pin a forbidden source on a token signed in during the request', async () => {
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+        const { run, request } = await loadFresh();
+
+        vi.mocked(request).mockImplementationOnce(async () => {
+          // Another lookup with a new token starts while this one is waiting for its answer
+          mockUser.account = { token: 'token-2' };
+          vi.mocked(request).mockResolvedValueOnce(createCommitResponse([{}]));
+          await run([createMockDeployTarget({ sha: 'def456' })]);
+
+          throw createPartialError(createCommitResponse([statusCommit]), [forbiddenChecks]);
+        });
+
+        await run([createMockDeployTarget()]);
+
+        vi.mocked(request).mockClear();
+        vi.mocked(request).mockResolvedValue(createCommitResponse([{}]));
+        await run([createMockDeployTarget({ sha: 'ghi789' })]);
+
+        expect(vi.mocked(request).mock.calls[0][0]).toContain('checkSuites(');
+
+        warn.mockRestore();
+      });
+
+      test('asks for a source again when its error isn’t a permission one', async () => {
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+        const { run, request } = await loadFresh();
+
+        vi.mocked(request).mockRejectedValueOnce(
+          createPartialError(createCommitResponse([statusCommit]), [
+            { ...forbiddenChecks, type: 'SERVICE_UNAVAILABLE' },
+          ]),
+        );
+
+        await run([createMockDeployTarget()]);
+
+        vi.mocked(request).mockClear();
+        vi.mocked(request).mockResolvedValue(createCommitResponse([{}]));
+        await run([createMockDeployTarget({ sha: 'def456' })]);
+
+        expect(vi.mocked(request).mock.calls[0][0]).toContain('checkSuites(');
+
+        warn.mockRestore();
+      });
+
+      test('falls back to a request per source when an error can’t be pinned to one', async () => {
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+        const { run, request } = await loadFresh();
+
+        vi.mocked(request).mockRejectedValueOnce(
+          createPartialError(createCommitResponse([statusCommit]), [
+            forbiddenChecks,
+            { type: 'FORBIDDEN', path: ['repository', 'commit_0'], message: 'Forbidden' },
+            { message: 'Something went wrong' },
+          ]),
+        );
+
+        vi.mocked(request).mockResolvedValue(createCommitResponse([statusCommit]));
+
+        const result = await run([createMockDeployTarget()]);
+
+        // The combined query, then one per source
+        expect(request).toHaveBeenCalledTimes(4);
+        expect(warn).toHaveBeenCalledWith(
+          'Falling back to a request per deployment source.',
+          expect.any(Error),
+        );
+
+        expect(result.abc123).toEqual(expect.objectContaining({ state: 'ready' }));
+
+        warn.mockRestore();
+      });
+
+      test('falls back when an error has nulled the whole commit', async () => {
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+        const { run, request } = await loadFresh();
+
+        vi.mocked(request).mockRejectedValueOnce(
+          createPartialError(createCommitResponse([null]), [
+            { ...forbiddenChecks, type: 'SERVICE_UNAVAILABLE' },
+          ]),
+        );
+
+        vi.mocked(request).mockResolvedValue(createCommitResponse([statusCommit]));
+
+        const result = await run([createMockDeployTarget()]);
+
+        // The combined query, then one per source, which recovers the commit status
+        expect(request).toHaveBeenCalledTimes(4);
+        expect(result.abc123).toEqual(
+          expect.objectContaining({ state: 'ready', url: 'https://preview.example.com' }),
+        );
+
+        warn.mockRestore();
+      });
+
+      test('keeps a partial answer when asking for each source on its own', async () => {
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+        const { run, request } = await loadFresh();
+
+        const checkCommit = {
+          checkSuites: {
+            nodes: [
+              null,
+              {
+                checkRuns: {
+                  nodes: [
+                    {
+                      name: 'Deploy preview',
+                      status: 'COMPLETED',
+                      conclusion: 'SUCCESS',
+                      detailsUrl: 'https://preview.example.com',
+                    },
+                  ],
+                },
+              },
+            ],
+          },
+        };
+
+        vi.mocked(request).mockImplementation(async (/** @type {string} */ query) => {
+          // The server doesn’t know a field, which fails the combined query with no data
+          if (query.includes('status {') && query.includes('checkSuites(')) {
+            throw new Error('Field unavailable');
+          }
+
+          if (query.includes('checkSuites(')) {
+            throw createPartialError(createCommitResponse([checkCommit]), [forbiddenChecks]);
+          }
+
+          return createCommitResponse([{}]);
+        });
+
+        const result = await run([createMockDeployTarget()]);
+
+        expect(result.abc123).toEqual(
+          expect.objectContaining({ state: 'ready', url: 'https://preview.example.com' }),
+        );
+
+        warn.mockRestore();
+      });
+
+      test('falls back when the partial response has no repository data', async () => {
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+        const { run, request } = await loadFresh();
+
+        vi.mocked(request).mockRejectedValueOnce(createPartialError({}, [forbiddenChecks]));
+        vi.mocked(request).mockResolvedValue(createCommitResponse([{}]));
+
+        await run([createMockDeployTarget()]);
+
+        expect(request).toHaveBeenCalledTimes(4);
+
+        warn.mockRestore();
+      });
+
+      test('sends no request once every source is forbidden', async () => {
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+        const { run, request } = await loadFresh();
+
+        vi.mocked(request).mockRejectedValueOnce(
+          createPartialError(
+            createCommitResponse([{}]),
+            ['status', 'deployments', 'checkSuites'].map((field) => ({
+              type: 'FORBIDDEN',
+              path: ['repository', 'commit_0', field],
+              message: 'Forbidden',
+            })),
+          ),
+        );
+
+        await run([createMockDeployTarget()]);
+        vi.mocked(request).mockClear();
+
+        const result = await run([createMockDeployTarget({ sha: 'def456' })]);
+
+        expect(request).not.toHaveBeenCalled();
+        expect(result.def456).toEqual(expect.objectContaining({ state: 'unknown' }));
 
         warn.mockRestore();
       });

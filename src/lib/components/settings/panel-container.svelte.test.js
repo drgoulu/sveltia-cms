@@ -9,7 +9,7 @@ import { waitForToastsToHide } from '$lib/test/toast';
 
 import PanelContainer from './panel-container.svelte';
 import AccessibilityPanel from './panels/accessibility-panel.svelte';
-import AdvancedPanel from './panels/advanced-panel.svelte';
+import DeveloperPanel from './panels/developer-panel.svelte';
 import I18nPanel from './panels/i18n-panel.svelte';
 
 describe('PanelContainer', () => {
@@ -29,7 +29,9 @@ describe('PanelContainer', () => {
 
     await input.fill('AIzaSyA1234567890abcdefghijklmnopqrstuvwxyz'.slice(0, 39));
     await input.element().blur();
-    await expect.element(page.getByRole('alert')).toHaveTextContent('check_circle API key saved.');
+    await expect
+      .element(page.getByRole('status'))
+      .toHaveTextContent('check_circle Success API key saved.');
     await waitForToastsToHide();
   });
 
@@ -37,13 +39,15 @@ describe('PanelContainer', () => {
     backendName.current = 'github';
     cmsConfig.current = /** @type {any} */ ({ backend: { name: 'github', skip_ci: true } });
 
-    await render(PanelContainer, { Panel: AdvancedPanel });
+    await render(PanelContainer, { Panel: DeveloperPanel });
 
     const input = page.getByRole('textbox', { name: 'Hook URL' });
 
     await input.fill('https://example.com/hook');
     await input.element().blur();
-    await expect.element(page.getByRole('alert')).toHaveTextContent('check_circle Hook URL saved.');
+    await expect
+      .element(page.getByRole('status'))
+      .toHaveTextContent('check_circle Success Hook URL saved.');
     await waitForToastsToHide();
   });
 });

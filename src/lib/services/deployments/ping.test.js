@@ -1,4 +1,4 @@
-// @vitest-environment jsdom
+// @vitest-environment happy-dom
 
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 
@@ -33,7 +33,7 @@ describe('Preview page liveness', () => {
       { responseType: 'raw' },
     );
 
-    expect(pageLiveness.current[`${origin}/posts/hello`]).toBe('ready');
+    expect(pageLiveness.get(`${origin}/posts/hello`)).toBe('ready');
   });
 
   test('reports a missing page as still building', async () => {
@@ -87,18 +87,32 @@ describe('Preview page liveness', () => {
     expect(sendRequest).toHaveBeenCalledTimes(2);
   });
 
+  test('checks a missing page again once its build is reported finished', async () => {
+    vi.mocked(sendRequest).mockResolvedValueOnce(/** @type {any} */ ({ ok: false, status: 404 }));
+    await pingURL(`${origin}/a`);
+
+    vi.mocked(sendRequest).mockResolvedValueOnce(/** @type {any} */ ({ ok: true, status: 200 }));
+    await expect(pingURL(`${origin}/a`, { recheckPending: true })).resolves.toBe('ready');
+    expect(pageLiveness.get(`${origin}/a`)).toBe('ready');
+
+    // A page found live isn’t checked again within the cache window
+    await pingURL(`${origin}/a`, { recheckPending: true });
+    expect(sendRequest).toHaveBeenCalledTimes(2);
+  });
+
   test('leaves the store untouched when the result is unchanged', async () => {
     vi.mocked(sendRequest).mockResolvedValue(/** @type {any} */ ({ ok: true, status: 200 }));
 
     await pingURL(`${origin}/a`);
 
-    const before = pageLiveness.current;
+    const set = vi.spyOn(pageLiveness, 'set');
 
     vi.setSystemTime(new Date('2026-08-17T00:01:00Z'));
     await pingURL(`${origin}/a`);
 
-    // The same object identity, so a component effect reading the store doesn’t re-run
-    expect(pageLiveness.current).toBe(before);
+    // Not written again, so a component effect reading the store doesn’t re-run
+    expect(set).not.toHaveBeenCalled();
+    set.mockRestore();
   });
 
   test('stops remembering pages once the cap is passed', async () => {
@@ -113,7 +127,7 @@ describe('Preview page liveness', () => {
       await pingURL(url);
     }
 
-    const remembered = pageLiveness.current;
+    const remembered = Object.fromEntries(pageLiveness);
 
     expect(Object.keys(remembered).length).toBeLessThanOrEqual(100);
     // The most recent page is still there
@@ -124,6 +138,30 @@ describe('Preview page liveness', () => {
     vi.mocked(sendRequest).mockClear();
     await pingURL(urls[0]);
     expect(sendRequest).toHaveBeenCalledTimes(1);
+  });
+
+  test('keeps a page just checked again when the cap is passed', async () => {
+    vi.mocked(sendRequest).mockResolvedValue(/** @type {any} */ ({ ok: true, status: 200 }));
+    vi.mocked(sendRequest).mockResolvedValueOnce(/** @type {any} */ ({ ok: false, status: 404 }));
+
+    const urls = Array.from({ length: 101 }, (_, index) => `${origin}/posts/${index}`);
+
+    // Fill the cache to the cap, the first page still building
+    // eslint-disable-next-line no-restricted-syntax
+    for (const url of urls.slice(0, 100)) {
+      // eslint-disable-next-line no-await-in-loop
+      await pingURL(url);
+    }
+
+    // Check the first page again, which makes it the most recent one
+    await expect(pingURL(urls[0], { recheckPending: true })).resolves.toBe('ready');
+    await pingURL(urls[100]);
+
+    const remembered = Object.fromEntries(pageLiveness);
+
+    // The longest-standing page goes rather than the one just checked
+    expect(remembered[urls[0]]).toBe('ready');
+    expect(remembered[urls[1]]).toBeUndefined();
   });
 
   test('lets expired results go before recently checked ones', async () => {
@@ -147,7 +185,7 @@ describe('Preview page liveness', () => {
       await pingURL(url);
     }
 
-    const remembered = pageLiveness.current;
+    const remembered = Object.fromEntries(pageLiveness);
 
     // The stale ones were the first to go, so every recent page survives
     recent.forEach((url) => expect(remembered[url]).toBe('ready'));
@@ -160,7 +198,7 @@ describe('Preview page liveness', () => {
     await pingURL(`${origin}/a`);
     resetPageLiveness();
 
-    expect(pageLiveness.current).toEqual({});
+    expect(pageLiveness.size).toBe(0);
 
     await pingURL(`${origin}/a`);
 

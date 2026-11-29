@@ -16,11 +16,11 @@
   import { flip } from 'svelte/animate';
 
   import EntryReorderListItem from '$lib/components/contents/list/entry-reorder-list-item.svelte';
-  import { getIndexFile } from '$lib/services/contents/collection/entries/index-file';
-  import { sortEntriesByOrderField } from '$lib/services/contents/collection/entries/reorder';
+  import { getGroupLabel } from '$lib/services/common/view';
+  import { isCollectionIndexFile } from '$lib/services/contents/collection/entries/index-file';
+  import { sortEntriesByOrderField } from '$lib/services/contents/collection/entries/reorder/sort';
   import {
     entryGroups,
-    listedEntryIndexMap,
     reorderDirty,
     reorderedEntries,
   } from '$lib/services/contents/collection/view';
@@ -39,11 +39,15 @@
   /** @type {Props} */
   const { collection, viewType } = $props();
 
+  // The entry lists, and the entries in them, are kept raw rather than deeply proxied by `$state`:
+  // they’re published to `reorderedEntries`, and the saved entries end up in the entry store, where
+  // the content editor clones them with `structuredClone()`, which throws on a proxy. Each change
+  // therefore replaces the object rather than mutating it
   /**
-   * Mutable per-group entry lists maintained during reorder mode.
+   * Per-group entry lists maintained during reorder mode.
    * @type {{ [groupName: string]: Entry[] }}
    */
-  let reorderGroups = $state({});
+  let reorderGroups = $state.raw({});
 
   /**
    * The group name and entry order as they were when the current drag started, so that an abandoned
@@ -51,13 +55,13 @@
    * while no drag is in progress.
    * @type {{ name: string, entries: Entry[] } | undefined}
    */
-  let dragOrigin = $state();
+  let dragOrigin = $state.raw();
 
   /**
    * The entry currently being dragged.
    * @type {Entry | undefined}
    */
-  let draggedEntry = $state();
+  let draggedEntry = $state.raw();
 
   /**
    * Sync the flattened ordered entries back to the shared store so the toolbar Save button can read
@@ -82,6 +86,23 @@
   const getLocalEntries = (name, entries) => reorderGroups[name] ?? entries;
   /* v8 ignore stop */
 
+  // Map from entry ID to the entry’s 0-based row index, which follows the order being edited across
+  // the groups, as the rows of every group make up one grid
+  const rowIndexMap = $derived(
+    new Map(
+      entryGroups.current
+        .flatMap(({ name, entries }) => getLocalEntries(name, entries))
+        .map((entry, index) => [entry.id, index]),
+    ),
+  );
+
+  /**
+   * Get the 1-based `aria-rowindex` of a listed entry.
+   * @param {Entry} entry Entry.
+   * @returns {number} Row index.
+   */
+  const rowIndex = (entry) => /** @type {number} */ (rowIndexMap.get(entry.id)) + 1;
+
   /**
    * Move an entry within a group from one index to another, and mark the new order as unsaved.
    * This is the committed move behind the Move Up / Move Down buttons; a drag previews the move
@@ -95,7 +116,9 @@
     if (from === to) return;
 
     /* v8 ignore next -- every group has been snapshotted on mount */
-    reorderGroups[groupName] = moveListItem(reorderGroups[groupName] ?? [], from, to);
+    const list = reorderGroups[groupName] ?? [];
+
+    reorderGroups = { ...reorderGroups, [groupName]: moveListItem(list, from, to) };
     reorderDirty.current = true;
     publishOrder();
   };
@@ -119,7 +142,7 @@
           publishOrder();
         }
       } else {
-        reorderGroups[name] = entries;
+        reorderGroups = { ...reorderGroups, [name]: entries };
       }
     }
 
@@ -136,13 +159,11 @@
   onMount(() => {
     // Exclude the index file (e.g. Hugo `_index.md`) from reorder: it is always pinned to the top
     // of the list regardless of its `order` value, so dragging it has no effect.
-    const indexFileName = getIndexFile(collection)?.name;
-
     const initial = Object.fromEntries(
       entryGroups.current.map(({ name, entries }) => [
         name,
         sortEntriesByOrderField(
-          indexFileName ? entries.filter((entry) => entry.slug !== indexFileName) : entries,
+          entries.filter((entry) => !isCollectionIndexFile(collection, entry)),
           collection,
         ),
       ]),
@@ -156,7 +177,7 @@
 <div role="none" class="wrapper">
   {#each entryGroups.current as { name, entries } (name)}
     {#await sleep() then}
-      <GridBody label={name !== '*' ? name : undefined}>
+      <GridBody label={name !== '*' ? getGroupLabel(name) : undefined}>
         {@const localEntries = getLocalEntries(name, entries)}
         {#each localEntries as entry, index (entry.id)}
           <!--
@@ -168,9 +189,9 @@
           <div
             role="row"
             class="sui grid-row"
-            class:drag-source={draggedEntry?.id === entry.id}
+            class:drag-placeholder={draggedEntry?.id === entry.id}
             tabindex="0"
-            aria-rowindex={listedEntryIndexMap.current.get(entry.id) ?? -1}
+            aria-rowindex={rowIndex(entry)}
             aria-selected="false"
             draggable="true"
             ondragstart={(/** @type {DragEvent} */ event) => {
@@ -204,7 +225,7 @@
                 });
 
                 if (to !== undefined) {
-                  reorderGroups[name] = moveListItem(list, from, to);
+                  reorderGroups = { ...reorderGroups, [name]: moveListItem(list, from, to) };
                 }
               }
 
@@ -254,16 +275,12 @@
         height: var(--sui-primary-row-height);
       }
 
-      /* The dragged row is left as a faint placeholder marking the gap it would drop into. The
-        pointer already carries the browser’s own drag image of it, so showing it twice at full
-        strength would just be confusing. */
-
-      .grid-row.drag-source {
-        opacity: 0.25;
+      /* The dragged row is left as a faint placeholder by the global `drag-placeholder` rule */
+      .grid-row.drag-placeholder {
         cursor: grabbing;
       }
 
-      .grid-row[draggable='true']:not(.drag-source) {
+      .grid-row[draggable='true']:not(.drag-placeholder) {
         cursor: grab;
       }
     }

@@ -6,7 +6,7 @@ import {
   getCollectionLabel,
   getFirstCollection,
   getSingletonCollection,
-  getValidCollections,
+  hasSingletonList,
   selectedCollection,
 } from '$lib/services/contents/collection';
 import { getEntriesByCollection } from '$lib/services/contents/collection/entries';
@@ -15,18 +15,23 @@ import {
   getCollectionFileLabel,
 } from '$lib/services/contents/collection/files';
 import {
+  getEntryDirPath,
   getMetaPathConfig,
   isNestedCollection,
   isNestedFolder,
   nestedFilterPath,
 } from '$lib/services/contents/collection/nested';
+import { isSingletonCollection } from '$lib/services/contents/collection/predicates';
 import { listedEntries } from '$lib/services/contents/collection/view';
 import { createDraft } from '$lib/services/contents/draft/create';
+import { refreshOpenedDraft } from '$lib/services/contents/draft/reload';
 import { showContentOverlay } from '$lib/services/contents/editor';
+import { getCollectionPath, parseContentsPath } from '$lib/services/contents/editor/route';
 import { getEntrySummary } from '$lib/services/contents/entry/summary';
 import { isSearchRoute } from '$lib/services/search/navigation';
 import { env } from '$lib/services/user/env.svelte';
 import {
+  getForkUnpublishedEntry,
   getUnpublishedEntriesByCollection,
   getUnpublishedEntry,
   mergeUnpublishedEntries,
@@ -35,7 +40,12 @@ import {
 
 /**
  * @import { EntryDraftState } from '$lib/services/contents/draft/state.svelte';
- * @import { InternalCollection } from '$lib/types/private';
+ * @import { ContentsRoute } from '$lib/services/contents/editor/route';
+ * @import {
+ * InternalCollection,
+ * InternalCollectionFile,
+ * UnpublishedEntry,
+ * } from '$lib/types/private';
  */
 
 /**
@@ -54,10 +64,328 @@ import {
  */
 
 /**
- * Regular expression matching the routes of the Content Library page.
+ * Arguments shared by the resolvers of a collection’s routes.
+ * @typedef {object} CollectionRouteArgs
+ * @property {ContentsRouteState} state Initial page state.
+ * @property {EntryDraftState} entryDraft Draft open in the content editor overlay.
+ * @property {InternalCollection} collection Collection named in the route.
+ * @property {string} collectionName Name of the selected collection.
+ * @property {string} collectionLabel Label of the selected collection.
+ * @property {ContentsRoute['view']} view What the route shows.
+ * @property {string | undefined} subPath Path following the route type.
+ * @property {number} [pullRequestNumber] Number of the pull request from a contributor’s fork the
+ * entry is to be opened from, given in the URL params, e.g. `?_pr=12`.
  */
-export const CONTENTS_ROUTE_REGEX =
-  /^\/collections(?:\/(?<_collectionName>[^/]+)(?:\/(?<routeType>new|entries|filter))?(?:\/(?<subPath>.+?))?)?$/;
+
+/**
+ * Hide the content editor and show the Not Found view with the given message.
+ * @param {ContentsRouteState} state Initial page state.
+ * @param {string} notFoundKey Message key shown on the Not Found view.
+ * @returns {ContentsRouteState} What the page shows.
+ */
+const showNotFound = (state, notFoundKey) => {
+  showContentOverlay.current = false;
+  announcedPageStatus.current = _(notFoundKey);
+
+  return { ...state, notFoundKey };
+};
+
+/**
+ * Leave the content editor empty, because the route doesn’t address an existing file or entry.
+ * @param {ContentsRouteState} state Initial page state.
+ * @param {EntryDraftState} entryDraft Draft open in the content editor overlay.
+ * @param {string} messageKey Message key of the announced page status.
+ * @returns {ContentsRouteState} What the page shows.
+ */
+const clearEditor = (state, entryDraft, messageKey) => {
+  entryDraft.current = undefined;
+  announcedPageStatus.current = _(messageKey);
+
+  return state;
+};
+
+/**
+ * Find the unpublished entry an editor route addresses, which the editor opens in place of the
+ * published version. A route naming a pull request is for an entry a contributor has opened from
+ * their fork, which is only reached from the Editorial Workflow board. Nothing stands in for that
+ * entry when it can’t be found, e.g. once the pull request has been closed: the published
+ * version, or the maintainers’ own pull request, isn’t what the link was for, and editing it by
+ * mistake could mix the two up.
+ * @param {object} args Arguments.
+ * @param {string} args.collectionName Collection name.
+ * @param {string} args.subPath Entry sub path, or collection file name.
+ * @param {number} [args.pullRequestNumber] Pull request number given in the route.
+ * @returns {{ unpublishedEntry: UnpublishedEntry | undefined, missing: boolean }} Unpublished
+ * entry, if any, and whether the entry the route names is missing.
+ */
+const findRouteUnpublishedEntry = ({ collectionName, subPath, pullRequestNumber }) => {
+  if (pullRequestNumber === undefined) {
+    return { unpublishedEntry: getUnpublishedEntry({ collectionName, subPath }), missing: false };
+  }
+
+  const unpublishedEntry = getForkUnpublishedEntry({
+    collectionName,
+    subPath,
+    number: pullRequestNumber,
+  });
+
+  return { unpublishedEntry, missing: !unpublishedEntry };
+};
+
+/**
+ * Resolve `/collections`, which shows the collection list only on a small screen and redirects to
+ * a collection otherwise.
+ * @param {ContentsRouteState} state Initial page state.
+ * @returns {ContentsRouteState} What the page shows.
+ */
+const resolveCollectionIndexRoute = (state) => {
+  if (env.isSmallScreen) {
+    // Show the collection list only
+    selectedCollection.current = undefined;
+    showContentOverlay.current = false;
+    announcedPageStatus.current = _('viewing_collection_list');
+
+    return { ...state, isIndexPage: true };
+  }
+
+  // Redirect to the selected, first or singleton collection
+  const collection = selectedCollection.current || getFirstCollection() || getSingletonCollection();
+
+  goto(getCollectionPath(collection?.name), { replaceState: true });
+
+  return state;
+};
+
+/**
+ * Select the collection named in the route, or deselect any collection if it doesn’t exist or is
+ * hidden.
+ * @param {InternalCollection | undefined} collection Collection named in the route.
+ */
+const selectRouteCollection = (collection) => {
+  if (!collection || collection.hide) {
+    selectedCollection.current = undefined;
+  } else if (selectedCollection.current?.name !== collection.name) {
+    selectedCollection.current = collection;
+    // The folder being browsed belongs to the collection it was opened from, so it can’t carry
+    // over to another one — a new entry would be created in a folder of the previous collection
+    nestedFilterPath.current = '';
+  }
+};
+
+/**
+ * Resolve a route listing a collection’s entries: the collection itself, or a folder of a nested
+ * collection.
+ * @param {CollectionRouteArgs} args Arguments.
+ * @returns {ContentsRouteState} What the page shows.
+ */
+const resolveListingRoute = ({
+  state,
+  collection,
+  collectionName,
+  collectionLabel,
+  view,
+  subPath,
+}) => {
+  if (
+    view === 'folder' &&
+    !isNestedFolder({
+      collection,
+      // A folder that only exists in a pull request is listed in the sidebar tree, so it has to
+      // open from there as well
+      entries: mergeUnpublishedEntries(
+        getEntriesByCollection(collectionName),
+        getUnpublishedEntriesByCollection(collectionName),
+      ),
+      dirPath: subPath ?? '',
+    })
+  ) {
+    // The folder may live in a draft that hasn’t been fetched yet, as when the page is reloaded
+    // while browsing it. Only an absent folder has to wait: one the published entries hold is
+    // resolved right away
+    if (!workflowDataReady.current) {
+      showContentOverlay.current = false;
+      announcedPageStatus.current = _('loading');
+
+      return { ...state, awaitingDrafts: true };
+    }
+
+    // The URL names a folder that no entry lives in, or a collection with no folders at all
+    return showNotFound(state, 'page_not_found');
+  }
+
+  // A folder of nested entries is browsed at `/collections/{name}/filter/{path}`, while the
+  // collection route itself always shows the root folder. The editor routes leave the folder
+  // alone, so closing the editor returns the user to where they were.
+  nestedFilterPath.current = view === 'folder' ? (subPath ?? '') : '';
+  showContentOverlay.current = false;
+  announcedPageStatus.current = _('viewing_x_collection', {
+    values: { collection: collectionLabel, count: listedEntries.current.length },
+  });
+
+  return state;
+};
+
+/**
+ * Resolve an editor route of a file/singleton collection, which only has
+ * `/collections/{name}/entries/{file}`.
+ * @param {CollectionRouteArgs & { fileMap: Record<string, InternalCollectionFile> }} args
+ * Arguments. `fileMap` is the collection’s file map.
+ * @returns {ContentsRouteState} What the page shows.
+ */
+const resolveFileRoute = ({
+  state,
+  entryDraft,
+  collection,
+  collectionName,
+  collectionLabel,
+  view,
+  subPath: _subPath,
+  pullRequestNumber,
+  fileMap,
+}) => {
+  if (view !== 'entry') {
+    // A file collection has no `new` route, and `entries` needs a file name
+    return clearEditor(state, entryDraft, 'file_not_found');
+  }
+
+  const subPath = /** @type {string} */ (_subPath);
+  // The file name comes from the URL, so it may be the name of an `Object.prototype` member
+  const collectionFile = Object.hasOwn(fileMap, subPath) ? fileMap[subPath] : undefined;
+
+  if (!collectionFile) {
+    // The URL names a file that isn’t part of this collection
+    return clearEditor(state, entryDraft, 'file_not_found');
+  }
+
+  const { unpublishedEntry, missing } = findRouteUnpublishedEntry({
+    collectionName,
+    subPath,
+    pullRequestNumber,
+  });
+
+  if (missing) {
+    return clearEditor(state, entryDraft, 'file_not_found');
+  }
+
+  // An unpublished entry takes precedence over the published version, so the user can keep
+  // editing the draft stored in the pull request
+  const originalEntry = unpublishedEntry ??
+    getCollectionFileEntry(collectionName, subPath) ??
+      // File is not yet created
+      {
+        slug: collectionFile.name,
+        locales: Object.fromEntries(
+          collectionFile._i18n.initialLocales.map((_locale) => [_locale, {}]),
+        ),
+      };
+
+  createDraft({ entryDraft, collection, collectionFile, originalEntry });
+  // Not awaited: the draft is shown right away, and made again if the entry has changed
+  refreshOpenedDraft(entryDraft);
+
+  announcedPageStatus.current = _(`edit_${collection._type}_announcement`, {
+    values: { collection: collectionLabel, file: getCollectionFileLabel(collectionFile) },
+  });
+
+  return state;
+};
+
+/**
+ * Resolve an editor route of an entry collection: `/collections/{name}/new` or
+ * `/collections/{name}/entries/{subPath}`.
+ * @param {CollectionRouteArgs & { params: Record<string, string> }} args Arguments. `params` are
+ * the URL params, which give a new entry its dynamic default values.
+ * @returns {ContentsRouteState} What the page shows.
+ */
+const resolveEntryRoute = ({
+  state,
+  entryDraft,
+  collection,
+  collectionName,
+  collectionLabel,
+  view,
+  subPath: _subPath,
+  pullRequestNumber,
+  params,
+}) => {
+  if (view === 'new') {
+    // Decap CMS passes the folder for a new entry in a collection with nested entries as `?path=`
+    const initialPath =
+      params.path ??
+      (getMetaPathConfig(collection) || isNestedCollection(collection)
+        ? nestedFilterPath.current
+        : undefined);
+
+    if (initialPath !== undefined) {
+      delete params.path;
+    }
+
+    // The slug can be given as `?_slug=`, which is used where the slug is editable. It’s not a
+    // field value, so it’s left out of the dynamic default values either way
+    // @see https://github.com/sveltia/sveltia-cms/discussions/938
+    const { _slug: initialSlug } = params;
+
+    delete params._slug;
+
+    createDraft({
+      entryDraft,
+      collection,
+      dynamicValues: params,
+      initialPath,
+      initialSlug,
+      isIndexFile: !!window.history.state?.index,
+    });
+
+    announcedPageStatus.current = _('create_entry_announcement', {
+      values: { collection: collectionLabel },
+    });
+
+    return state;
+  }
+
+  if (view === 'entry') {
+    const subPath = /** @type {string} */ (_subPath);
+
+    nestedFilterPath.current = getEntryDirPath(subPath);
+
+    const { unpublishedEntry, missing } = findRouteUnpublishedEntry({
+      collectionName,
+      subPath,
+      pullRequestNumber,
+    });
+
+    const originalEntry = missing
+      ? undefined
+      : (unpublishedEntry ??
+        // Not `listedEntries`, which a collection with nested entries limits to the folder being
+        // browsed, while an entry can also be opened with a deep link
+        getEntriesByCollection(collectionName).find((entry) => entry.subPath === subPath));
+
+    if (!originalEntry) {
+      return clearEditor(state, entryDraft, 'entry_not_found');
+    }
+
+    if (appLocale.current) {
+      createDraft({ entryDraft, collection, originalEntry });
+      refreshOpenedDraft(entryDraft);
+
+      announcedPageStatus.current = _('edit_entry_announcement', {
+        values: {
+          collection: collectionLabel,
+          entry: getEntrySummary(
+            /** @type {InternalCollection} */ (selectedCollection.current),
+            originalEntry,
+          ),
+        },
+      });
+    }
+
+    return state;
+  }
+
+  // `new` with a sub path or `entries` without one, e.g. `#/collections/posts/new/foo`
+  return clearEditor(state, entryDraft, 'entry_not_found');
+};
 
 /**
  * Resolve the current URL hash to what the Content Library page shows: the collection list, a
@@ -69,7 +397,7 @@ export const CONTENTS_ROUTE_REGEX =
  */
 export const resolveContentsRoute = ({ entryDraft }) => {
   const { path, params } = parseLocation();
-  const match = path.match(CONTENTS_ROUTE_REGEX);
+  const route = parseContentsPath(path);
 
   /** @type {ContentsRouteState} */
   const state = {
@@ -82,56 +410,39 @@ export const resolveContentsRoute = ({ entryDraft }) => {
 
   delete params._locale;
 
-  // `/collections/_singletons` should not be used unless there is only the singleton collection
-  if (selectedCollection.current?.name === '_singletons' && getValidCollections().length) {
+  const pullRequestNumber = params._pr === undefined ? undefined : Number(params._pr);
+
+  delete params._pr;
+
+  // `/collections/_singletons` should not be used unless there is no visible collection to show
+  if (
+    selectedCollection.current &&
+    isSingletonCollection(selectedCollection.current) &&
+    !hasSingletonList()
+  ) {
     selectedCollection.current = undefined;
   }
 
-  if (!match?.groups) {
+  if (!route) {
     showContentOverlay.current = false;
 
     // Check if it’s the search page, which has a different URL pattern (`#/search/{query}`)
     return { ...state, isSearchPage: isSearchRoute(path) }; // Different page
   }
 
-  const { _collectionName, routeType, subPath } = match.groups;
+  const { view, collectionName: routeCollectionName, routeType, subPath } = route;
 
-  if (!_collectionName) {
-    if (env.isSmallScreen) {
-      // Show the collection list only
-      selectedCollection.current = undefined;
-      showContentOverlay.current = false;
-      announcedPageStatus.current = _('viewing_collection_list');
-
-      return { ...state, isIndexPage: true };
-    }
-
-    // Redirect to the selected, first or singleton collection
-    const collection =
-      selectedCollection.current || getFirstCollection() || getSingletonCollection();
-
-    goto(`/collections/${collection?.name}`, { replaceState: true });
-
-    return state;
+  if (view === 'index') {
+    return resolveCollectionIndexRoute(state);
   }
 
   /** @type {InternalCollection | undefined} */
-  const collection = getCollection(_collectionName);
+  const collection = getCollection(/** @type {string} */ (routeCollectionName));
 
-  if (!collection || collection.hide) {
-    selectedCollection.current = undefined;
-  } else if (selectedCollection.current?.name !== collection.name) {
-    selectedCollection.current = collection;
-    // The folder being browsed belongs to the collection it was opened from, so it can’t carry
-    // over to another one — a new entry would be created in a folder of the previous collection
-    nestedFilterPath.current = '';
-  }
+  selectRouteCollection(collection);
 
   if (!collection || !selectedCollection.current) {
-    showContentOverlay.current = false;
-    announcedPageStatus.current = _('collection_not_found');
-
-    return { ...state, notFoundKey: 'collection_not_found' };
+    return showNotFound(state, 'collection_not_found');
   }
 
   const { name: collectionName } = selectedCollection.current;
@@ -140,63 +451,33 @@ export const resolveContentsRoute = ({ entryDraft }) => {
   const _fileMap =
     '_fileMap' in selectedCollection.current ? selectedCollection.current._fileMap : undefined;
 
-  if (!routeType && subPath) {
+  if (view === 'invalid' && !routeType) {
     // A collection route takes no path of its own, so anything between the collection name and
     // an `entries`/`new`/`filter` segment is a dead link, e.g. `#/collections/pages/foo/ever`
-    showContentOverlay.current = false;
-    announcedPageStatus.current = _('page_not_found');
-
-    return { ...state, notFoundKey: 'page_not_found' };
+    return showNotFound(state, 'page_not_found');
   }
 
-  if (
-    routeType === 'filter' &&
-    !isNestedFolder({
-      collection,
-      // A folder that only exists in a pull request is listed in the sidebar tree, so it has to
-      // open from there as well
-      entries: mergeUnpublishedEntries(
-        getEntriesByCollection(collectionName),
-        getUnpublishedEntriesByCollection(collectionName),
-      ),
-      dirPath: subPath ?? '',
-    })
-  ) {
-    showContentOverlay.current = false;
+  /** @type {CollectionRouteArgs} */
+  const args = {
+    state,
+    entryDraft,
+    collection,
+    collectionName,
+    collectionLabel,
+    view,
+    subPath,
+    pullRequestNumber,
+  };
 
-    // The folder may live in a draft that hasn’t been fetched yet, as when the page is reloaded
-    // while browsing it. Only an absent folder has to wait: one the published entries hold is
-    // resolved right away
-    if (!workflowDataReady.current) {
-      announcedPageStatus.current = _('loading');
-
-      return { ...state, awaitingDrafts: true };
-    }
-
-    // The URL names a folder that no entry lives in, or a collection with no folders at all
-    announcedPageStatus.current = _('page_not_found');
-
-    return { ...state, notFoundKey: 'page_not_found' };
-  }
-
-  // A nested collection’s folder is browsed at `/collections/{name}/filter/{path}`, while the
-  // collection route itself always shows the root folder. The editor routes leave the folder
-  // alone, so closing the editor returns the user to where they were.
-  if (!routeType || routeType === 'filter') {
-    nestedFilterPath.current = routeType === 'filter' ? (subPath ?? '') : '';
-    showContentOverlay.current = false;
-    announcedPageStatus.current = _('viewing_x_collection', {
-      values: { collection: collectionLabel, count: listedEntries.current.length },
-    });
-
-    return state;
+  if (view === 'list' || view === 'folder') {
+    return resolveListingRoute(args);
   }
 
   showContentOverlay.current = true;
 
   // An entry opened with a deep link can’t be resolved until the drafts are in either. Show a
   // loading state in the meantime
-  if (routeType === 'entries' && subPath && !workflowDataReady.current) {
+  if (view === 'entry' && !workflowDataReady.current) {
     announcedPageStatus.current = _('loading_entries', { values: { count: 1 } });
 
     return { ...state, awaitingDrafts: true };
@@ -204,104 +485,9 @@ export const resolveContentsRoute = ({ entryDraft }) => {
 
   if (_fileMap) {
     // File/singleton collection
-    if (routeType !== 'entries' || !subPath) {
-      // A file collection has no `new` route, and `entries` needs a file name
-      entryDraft.current = undefined;
-      announcedPageStatus.current = _('file_not_found');
-
-      return state;
-    }
-
-    const collectionFile = _fileMap[subPath];
-
-    if (!collectionFile) {
-      // The URL names a file that isn’t part of this collection
-      entryDraft.current = undefined;
-      announcedPageStatus.current = _('file_not_found');
-
-      return state;
-    }
-
-    // An unpublished entry takes precedence over the published version, so the user can keep
-    // editing the draft stored in the pull request
-    const originalEntry = getUnpublishedEntry({ collectionName, subPath }) ??
-      getCollectionFileEntry(collectionName, subPath) ??
-        // File is not yet created
-        {
-          slug: collectionFile.name,
-          locales: Object.fromEntries(
-            collectionFile._i18n.initialLocales.map((_locale) => [_locale, {}]),
-          ),
-        };
-
-    createDraft({ entryDraft, collection, collectionFile, originalEntry });
-
-    announcedPageStatus.current = _(`edit_${collection._type}_announcement`, {
-      values: { collection: collectionLabel, file: getCollectionFileLabel(collectionFile) },
-    });
-
-    return state;
+    return resolveFileRoute({ ...args, fileMap: _fileMap });
   }
 
   // Entry collection
-  if (routeType === 'new' && !subPath) {
-    // Decap CMS passes the folder for a new entry in a nested collection as `?path=`
-    const initialPath =
-      params.path ??
-      ((getMetaPathConfig(collection) || isNestedCollection(collection))
-        ? nestedFilterPath.current
-        : undefined);
-
-    if (initialPath !== undefined) {
-      delete params.path;
-    }
-
-    createDraft({
-      entryDraft,
-      collection,
-      dynamicValues: params,
-      initialPath,
-      isIndexFile: !!window.history.state?.index,
-    });
-
-    announcedPageStatus.current = _('create_entry_announcement', {
-      values: { collection: collectionLabel },
-    });
-
-    return state;
-  }
-
-  if (routeType === 'entries' && subPath) {
-    const originalEntry =
-      getUnpublishedEntry({ collectionName, subPath }) ??
-      // Not `listedEntries`, which a nested collection limits to the folder being browsed,
-      // while an entry can also be opened with a deep link
-      getEntriesByCollection(collectionName).find((entry) => entry.subPath === subPath);
-
-    if (!originalEntry) {
-      entryDraft.current = undefined;
-      announcedPageStatus.current = _('entry_not_found');
-
-      return state;
-    }
-
-    if (appLocale.current) {
-      createDraft({ entryDraft, collection, originalEntry });
-
-      announcedPageStatus.current = _('edit_entry_announcement', {
-        values: {
-          collection: collectionLabel,
-          entry: getEntrySummary(selectedCollection.current, originalEntry),
-        },
-      });
-    }
-
-    return state;
-  }
-
-  // `new` with a sub path or `entries` without one, e.g. `#/collections/posts/new/foo`
-  entryDraft.current = undefined;
-  announcedPageStatus.current = _('entry_not_found');
-
-  return state;
+  return resolveEntryRoute({ ...args, params });
 };

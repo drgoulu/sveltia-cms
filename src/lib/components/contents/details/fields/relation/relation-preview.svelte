@@ -2,11 +2,16 @@
   @component
   Implement the preview for a Relation field.
   @see https://decapcms.org/docs/widgets/#Relation
-  @see https://sveltiacms.app/en/docs/fields/relation
+  @see https://sveltiacms.app/docs/fields/relation
 -->
 <script>
-  import { getOptions, getRefEntries } from '$lib/services/contents/fields/relation/helpers';
+  import { getEntryDraftContext } from '$lib/services/contents/draft/state.svelte';
+  import { getOptions } from '$lib/services/contents/fields/relation/helpers';
   import { getPreviewLabels } from '$lib/services/contents/fields/relation/helpers/preview';
+  import {
+    getRefEntriesWithPending,
+    getUnlistedEntries,
+  } from '$lib/services/contents/fields/relation/quick-add';
   import { getCanonicalLocale, getDirection, getListFormatter } from '$lib/services/contents/i18n';
 
   /**
@@ -20,18 +25,22 @@
    * @property {string | string[] | undefined} currentValue Field value.
    */
 
+  const entryDraft = getEntryDraftContext();
+
   /** @type {FieldPreviewProps & Props} */
-  let {
-    /* eslint-disable prefer-const */
-    locale,
-    fieldConfig,
-    currentValue,
-    /* eslint-enable prefer-const */
-  } = $props();
+  let { locale, fieldConfig, currentValue } = $props();
 
   const listFormatter = $derived(getListFormatter(locale));
-  const refEntries = $derived(getRefEntries(fieldConfig));
-  const options = $derived(getOptions({ locale, fieldConfig, refEntries }));
+  // The entries created from the editor are shown by their labels, like the saved ones
+  const refEntries = $derived(getRefEntriesWithPending({ draft: entryDraft.current, fieldConfig }));
+  const options = $derived(
+    getOptions({
+      locale,
+      fieldConfig,
+      refEntries,
+      pendingEntries: getUnlistedEntries(entryDraft.current),
+    }),
+  );
   const refValues = $derived(getPreviewLabels({ fieldConfig, currentValue, options }));
 </script>
 

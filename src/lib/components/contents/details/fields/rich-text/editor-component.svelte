@@ -1,31 +1,52 @@
 <script>
   import { _ } from '@sveltia/i18n';
-  import { Button, Dialog, Icon, Spacer, VisibilityObserver } from '@sveltia/ui';
+  import { Button, Dialog, Spacer, VisibilityObserver } from '@sveltia/ui';
   import equal from 'fast-deep-equal';
-  import { flatten, unflatten } from 'flat';
-  import { onMount, untrack } from 'svelte';
+  import { onMount } from 'svelte';
+  import { on } from 'svelte/events';
 
+  import Image from '$lib/components/assets/shared/image.svelte';
+  import RemoveButton from '$lib/components/common/remove-button.svelte';
   import FieldEditor from '$lib/components/contents/details/editor/field-editor.svelte';
   import ObjectHeader from '$lib/components/contents/details/fields/object/object-header.svelte';
-  import { normalizeContent } from '$lib/services/contents/draft/create/normalize';
-  import { getDefaultValues } from '$lib/services/contents/draft/defaults';
+  import { isInlineComponentFieldList } from '$lib/services/config/parser/editor-components';
   import {
     getEntryDraftByElement,
     setEntryDraftContext,
+    setEntryDraftRoot,
   } from '$lib/services/contents/draft/state.svelte';
-  import { validateFields } from '$lib/services/contents/draft/validate/fields';
+  import { deferDraftWrite } from '$lib/services/contents/draft/update/deferred';
   import { getValueMapSnapshot } from '$lib/services/contents/draft/value-map.svelte';
-  import { getKeysByPrefix } from '$lib/services/contents/entry/key-paths';
-  import { formatComponentSummary } from '$lib/services/contents/fields/rich-text/components/summary';
-  import { unflattenMap } from '$lib/services/utils/object';
-  import { watch } from '$lib/services/utils/state.svelte';
+  import { setFieldEditorContext } from '$lib/services/contents/editor/field-context';
+  import { awaitPendingFieldUpdates } from '$lib/services/contents/editor/pending';
+  import { handleComponentBlockKeyDown } from '$lib/services/contents/fields/rich-text/components/keyboard';
+  import {
+    getComponentDisplayText,
+    getComponentDisplayValues,
+  } from '$lib/services/contents/fields/rich-text/components/summary';
+  import { getComponentThumbnail } from '$lib/services/contents/fields/rich-text/components/thumbnail';
+  import {
+    followReadonly,
+    getParentComponentNames,
+  } from '$lib/services/contents/fields/rich-text/components/utils';
+  import { validateComponentValues } from '$lib/services/contents/fields/rich-text/components/validate';
+  import {
+    deleteKeysByPrefix,
+    deleteOwnKeysByPrefix,
+    flattenWithPrefix,
+    getValuesByPrefix,
+    reconcileComponentValues,
+  } from '$lib/services/contents/fields/rich-text/components/values';
+  import { createStableDerivedState, watch } from '$lib/services/utils/state.svelte';
 
   /**
    * @import { EntryDraftState } from '$lib/services/contents/draft/state.svelte';
    * @import {
    * DraftValueStoreKey,
    * EntryDraft,
+   * FieldEditorContext,
    * InternalLocaleCode,
+   * MediaFieldSource,
    * TypedFieldKeyPath,
    * } from '$lib/types/private';
    * @import { EditorComponentMode, Field, FieldKeyPath, RawEntryContent } from '$lib/types/public';
@@ -71,6 +92,39 @@
   });
 
   /**
+   * Names of the components this one is nested in, the outermost first. They’re looked up through
+   * the DOM like the draft state, as the context doesn’t reach here, and handed down to the field
+   * editors below, so a rich text field among them knows every component it’s nested in.
+   * @type {string[]}
+   */
+  let parentComponentNames = $state.raw([]);
+  /**
+   * Whether the rich text field this component is in can’t be edited, e.g. with the `readonly`
+   * option or in a locale that follows the default one. It’s also looked up through the DOM, and
+   * handed down to the field editors below, which are otherwise unaware of it.
+   */
+  let readonly = $state(false);
+
+  setFieldEditorContext(
+    /** @type {FieldEditorContext} */ ({
+      /**
+       * Get the names of the components this one is nested in.
+       * @returns {string[]} Names.
+       */
+      get parentComponentNames() {
+        return parentComponentNames;
+      },
+      /**
+       * Get whether the fields can’t be edited.
+       * @returns {boolean} Result.
+       */
+      get readonly() {
+        return readonly;
+      },
+    }),
+  );
+
+  /**
    * @typedef {object} Props
    * @property {string} componentName Rich text editor component name.
    * @property {string} label Field label.
@@ -80,6 +134,8 @@
    * Default: `false`.
    * @property {string} [summary] Summary template for the placeholder text (`dialog` mode only),
    * e.g. `{{title}}`.
+   * @property {string} [thumbnail] Name of an Image or File field whose image is displayed as a
+   * thumbnail in the placeholder (`dialog` mode only), e.g. `icon`.
    * @property {Field[]} fields Subfield definitions.
    * @property {Record<string, any> | undefined} values Value map.
    * @property {(event: CustomEvent) => void} [onChange] Custom `change` event handler.
@@ -87,17 +143,16 @@
 
   /** @type {Props} */
   let {
-    /* eslint-disable prefer-const */
     componentName,
     label,
     mode = 'block',
     inline = false,
     collapsed = componentName?.startsWith('hugo-') || componentName?.startsWith('x-'),
     summary,
+    thumbnail,
     fields,
     values,
     onChange = () => undefined,
-    /* eslint-enable prefer-const */
   } = $props();
 
   const fieldId = $props.id();
@@ -128,23 +183,53 @@
    */
   let isNewComponent = $state(false);
 
+  /**
+   * Whether the component has any fields to edit. A component without fields can still be used as
+   * a placeholder, but there is nothing to expand or collapse in block mode, or to edit in a dialog
+   * in dialog mode.
+   */
+  const hasFields = $derived(fields.length > 0);
+  /**
+   * Whether the field’s control is rendered within the text (inline mode). The fields are checked
+   * when the configuration is parsed, but a component registered later isn’t, so one with fields
+   * the mode can’t have falls back to the block mode.
+   */
+  const inlineControl = $derived(mode === 'inline' && isInlineComponentFieldList(fields));
+  /**
+   * Names of this component and those it’s nested in, which the components nested in its fields
+   * read with {@link getParentComponentNames}.
+   */
+  const componentPath = $derived(JSON.stringify([...parentComponentNames, componentName]));
+
   /* v8 ignore start -- the key paths are resolved together once the component is in place */
   const keyPathPrefix = $derived(!keyPath ? '' : `${keyPath}:${fieldId}:`);
   const typedKeyPathPrefix = $derived(!typedKeyPath ? '' : `${typedKeyPath}:${fieldId}:`);
   /* v8 ignore stop */
   /**
-   * Find the first string/text field from the fields definition.
-   * @type {Field | undefined}
-   */
-  const displayField = $derived(
-    fields.find((f) => f.widget === 'string' || f.widget === 'text' || !f.widget),
-  );
-
-  /**
    * Get the wrapper element.
    * @returns {HTMLElement | undefined} Wrapper.
    */
   export const getElement = () => wrapper;
+
+  /**
+   * Handle a key pressed within the block, once the field controls in it have handled the key. The
+   * listener is added with `on()` in the bubble phase rather than as an `onkeydown` attribute or in
+   * the capture phase: Svelte delegates `keydown` to the root, which the event must not reach, and
+   * stopping it any earlier would keep it from the controls, e.g. the Enter key in a list or the
+   * arrow keys in a combobox. `on()` runs the delegated listeners below the block first.
+   * @param {KeyboardEvent} event `keydown` event.
+   */
+  const handleBlockKeyDown = (event) => {
+    handleComponentBlockKeyDown(event, {
+      wrapper,
+      readonly,
+      /**
+       * Remove the block.
+       * @returns {void}
+       */
+      onRemove: () => onChange(new CustomEvent('remove')),
+    });
+  };
 
   /**
    * Key to store the current values in the {@link entryDraft}. Usually `currentValues`, but we use
@@ -157,34 +242,82 @@
    * @type {RawEntryContent | undefined}
    */
   let previousValues = undefined;
+  /**
+   * Whether `values` has just been replaced with the data of the node with {@link setValues}, e.g.
+   * after an undo, so the values are written to the draft as they are, and not reported back to the
+   * node, which would add a step to the history and drop what can be redone.
+   */
+  let valuesFromNode = false;
+  /**
+   * Whether the component has been unmounted, after which a deferred write must not put its values
+   * back into the draft. A plain variable, as it’s read outside of any reactive context.
+   */
+  let unmounted = false;
+  /**
+   * Plain copies of the draft, locale and key path prefix, updated from an effect, which the
+   * teardown reads instead of the reactive state: reading a derived value in a teardown makes
+   * Svelte walk the graph below it, which costs exponentially more with each level of nesting.
+   * @type {{ draft?: EntryDraft | null, locale: InternalLocaleCode, keyPathPrefix: string }}
+   */
+  let teardownState = { locale: '', keyPathPrefix: '' };
 
   /**
    * Current values for the editor component. These values are stored in the {@link entryDraft}
    * under the `extraValues` key, with the key path prefixed with the parent field’s key path, e.g.
    * `body:c12:image`.
-   * @type {RawEntryContent | undefined}
+   *
+   * The values are picked out of a snapshot of all the `extraValues`, which changes whenever any
+   * component in the entry is edited. The prefixed key paths aren’t subtrees the value map keeps a
+   * version of, so the values are kept as long as they’re the same instead, and what depends on
+   * them only reacts to a change of this component’s own values.
    */
-  const currentValues = $derived.by(() => {
+  const _currentValues = createStableDerivedState(() => {
     if (!(entryDraft?.current && locale && keyPath)) {
       return undefined;
     }
 
-    const valueMap = getValueMapSnapshot(entryDraft.current, locale, valueStoreKey);
-
-    return unflattenMap(
-      Object.fromEntries(
-        getKeysByPrefix(valueMap, keyPathPrefix).map((key) => [
-          key.slice(keyPathPrefix.length),
-          valueMap[key],
-        ]),
-      ),
+    return getValuesByPrefix(
+      getValueMapSnapshot(entryDraft.current, locale, valueStoreKey),
+      keyPathPrefix,
     );
   });
+  /** @type {RawEntryContent | undefined} */
+  const currentValues = $derived(_currentValues.current);
+
+  /**
+   * Attach the draft state to the element holding the fields in the dialog (dialog mode only). The
+   * dialog is rendered outside the entry editor, so a component nested in a rich text field there
+   * would otherwise never find the draft with {@link getEntryDraftByElement}; the element also
+   * carries the locale in its `data-locale` attribute, while the field editors carry the key paths.
+   * @param {HTMLElement} element Element.
+   */
+  const attachEntryDraft = (element) => {
+    if (entryDraft) {
+      setEntryDraftRoot(element, entryDraft);
+    }
+  };
+
+  /**
+   * Replace the component values with the data of the node, which changes without the component
+   * knowing when the change is undone or redone.
+   * @param {Record<string, any>} newValues New values.
+   */
+  export const setValues = (newValues) => {
+    if (!equal(newValues, values)) {
+      valuesFromNode = true;
+      values = newValues;
+    }
+  };
 
   /**
    * Open the dialog and take a snapshot of current values (dialog mode only).
    */
   const openDialog = () => {
+    // There is nothing to edit, so the component is inserted and kept as is
+    if (!hasFields) {
+      return;
+    }
+
     /* v8 ignore next -- the values are set up before the dialog can be opened */
     valuesSnapshot = currentValues ? { ...currentValues } : undefined;
     dialogOpen = true;
@@ -199,22 +332,9 @@
     /* v8 ignore next -- the dialog is only open while the draft is there, with a snapshot */
     if (draft && locale && keyPath && valuesSnapshot) {
       // Clear current values
-      /* v8 ignore next -- the locale holds the component’s own values at least */
-      Object.keys(draft[valueStoreKey][locale] ?? {}).forEach((key) => {
-        if (key.startsWith(keyPathPrefix)) {
-          delete draft[valueStoreKey][locale][key];
-        }
-      });
+      deleteKeysByPrefix(draft[valueStoreKey][locale], keyPathPrefix);
       // Restore snapshot
-      Object.assign(
-        draft[valueStoreKey][locale],
-        Object.fromEntries(
-          Object.entries(flatten(valuesSnapshot)).map(([key, value]) => [
-            `${keyPathPrefix}${key}`,
-            value,
-          ]),
-        ),
-      );
+      Object.assign(draft[valueStoreKey][locale], flattenWithPrefix(valuesSnapshot, keyPathPrefix));
     }
   };
 
@@ -227,9 +347,13 @@
   };
 
   /**
-   * Handle OK button click. Validates fields and only closes if valid (dialog mode only).
+   * Handle OK button click. Validates fields and only closes if valid (dialog mode only). A change
+   * just made in a rich text field in the dialog, including one in a component nested there, only
+   * reaches the draft a moment later, so wait for it first, or the previous values would be used.
    */
-  const handleOk = () => {
+  const handleOk = async () => {
+    await awaitPendingFieldUpdates();
+
     const draft = entryDraft?.current;
 
     /* v8 ignore next 3 -- the dialog can only be confirmed while the draft is being edited */
@@ -237,25 +361,7 @@
       return;
     }
 
-    const { validities: extraValidities, validationMessages: extraMessages } = validateFields(
-      'extraValues',
-      { draft },
-    );
-
-    Object.keys(draft.validities).forEach((loc) => {
-      Object.assign(draft.validities[loc], extraValidities[loc]);
-      // The field editors show the messages, not the validity flags
-      Object.assign(draft.validationMessages[loc], extraMessages[loc]);
-    });
-
-    /* v8 ignore next -- the fields were just validated in this locale */
-    const localeValidities = extraValidities[locale] ?? {};
-
-    const thisComponentValid = !Object.entries(localeValidities).some(
-      ([key, validity]) => key.startsWith(keyPathPrefix) && !validity.valid,
-    );
-
-    if (thisComponentValid) {
+    if (validateComponentValues({ draft, locale, keyPathPrefix })) {
       isNewComponent = false;
       dialogOpen = false;
       onChange(new CustomEvent('update', { detail: currentValues }));
@@ -279,37 +385,68 @@
   };
 
   /**
+   * The asset or URL of a thumbnail that couldn’t be shown, which is then replaced with the text.
+   * Raw, as a deep state would wrap the asset in a proxy that never equals the asset itself.
+   * @type {MediaFieldSource['asset'] | string | undefined}
+   */
+  let brokenThumbnail = $state.raw();
+
+  /**
+   * The image to display as a thumbnail in the placeholder (dialog mode only), taken from the field
+   * named with the `thumbnail` option. The draft is required to look up the field’s collection.
+   * Only the dialog mode placeholder reads this, so it’s never worked out in block mode.
+   * @type {MediaFieldSource | undefined}
+   */
+  const thumbnailSource = $derived.by(() => {
+    const draft = entryDraft?.current;
+
+    if (!draft) {
+      return undefined;
+    }
+
+    const source = getComponentThumbnail({
+      thumbnailFieldName: thumbnail,
+      values: getComponentDisplayValues({ currentValues, values, fields }),
+      componentName,
+      collectionName: draft.collectionName,
+      fileName: draft.fileName,
+      isIndexFile: draft.isIndexFile,
+      entry: draft.originalEntry,
+      files: draft.files,
+      locale,
+    });
+
+    return source && (source.asset ?? source.url) !== brokenThumbnail ? source : undefined;
+  });
+
+  /**
    * The text to display in the placeholder (dialog mode only). Priority:
    * 1. Formatted summary template (if provided and produces non-empty result)
    * 2. First string field’s value
-   * 3. Component label.
+   * 3. Component label, which is omitted when a thumbnail is shown.
    */
-  const displayText = $derived.by(() => {
+  const displayText = $derived(
     // Fall back to the `values` prop when `currentValues` has no field data yet, e.g. on initial
-    // render or before the store has been notified with the values.
-    const hasFieldValues = fields.some((f) => currentValues?.[f.name] !== undefined);
-    const vals = hasFieldValues ? currentValues : values;
-    const formatted = formatComponentSummary({ template: summary, values: vals, fields, locale });
-
-    if (formatted) {
-      return formatted;
-    }
-
-    if (displayField && vals) {
-      const value = vals[displayField.name];
-
-      if (typeof value === 'string' && value.trim()) {
-        return value.trim();
-      }
-    }
-
-    return label;
-  });
+    // render or before the store has been notified with the values
+    getComponentDisplayText({
+      template: summary,
+      currentValues,
+      values,
+      fields,
+      locale,
+      label,
+      hasThumbnail: !!thumbnailSource,
+    }),
+  );
 
   /**
    * Informative label to display in the header for collapsed/expanded blocks.
    * Gives a clear, readable summary of the shortcode name and arguments at a glance.
    */
+  const displayField = $derived(
+    fields.find((f) => f.widget === 'string' || f.widget === 'text' || !f.widget),
+  );
+
   const headerLabel = $derived.by(() => {
     const hasFieldValues = fields.some((f) => currentValues?.[f.name] !== undefined);
     const vals = hasFieldValues ? currentValues : values;
@@ -390,9 +527,22 @@
   });
 
   onMount(() => {
+    // Requested before the frame below, so the state is known by the time the field editors render
+    const stopFollowingReadonly = followReadonly(wrapper, (value) => {
+      readonly = value;
+    });
+
     window.requestAnimationFrame(() => {
+      // The component may have been removed before the frame came, e.g. by an undo right after
+      // inserting it, in which case it must neither write to the draft nor open the dialog
+      if (unmounted) {
+        return;
+      }
+
       // Get the draft state, locale and key path from the closest containers
       entryDraft = getEntryDraftByElement(wrapper);
+      // Before the locale and key path, which render the field editors: they read the names once
+      parentComponentNames = getParentComponentNames(wrapper);
 
       const localeContainer = /** @type {HTMLElement} */ (wrapper?.closest('[data-locale]'));
       const keyPathContainer = /** @type {HTMLElement} */ (wrapper?.closest('[data-key-path]'));
@@ -419,24 +569,31 @@
     });
 
     return () => {
-      const draft = entryDraft?.current;
+      // Read the plain copies: reading reactive state here would make Svelte walk the graph below
+      const { draft, locale: _locale, keyPathPrefix: _keyPathPrefix } = teardownState;
 
-      // Remove the values and validities from the draft when the component is unmounted
+      unmounted = true;
+      stopFollowingReadonly();
+
+      // Remove the values and validities from the draft when the component is unmounted. The
+      // deletion is deferred like a write, as an unmount can happen while an effect is running. The
+      // prefix carries the ID of this component instance, so nothing else, e.g. the component
+      // mounted again in its place, can have written values under it in the meantime
       if (draft) {
-        /* v8 ignore next -- the locale holds the component’s own values at least */
-        Object.keys(draft[valueStoreKey][locale] ?? {}).forEach((key) => {
-          if (key.startsWith(keyPathPrefix)) {
-            delete draft[valueStoreKey][locale][key];
-          }
-        });
-
-        /* v8 ignore next -- the draft holds validities for each of its locales */
-        Object.keys(draft.validities[locale] ?? {}).forEach((key) => {
-          if (key.startsWith(keyPathPrefix)) {
-            delete draft.validities[locale][key];
-          }
+        deferDraftWrite(() => {
+          deleteKeysByPrefix(draft[valueStoreKey][_locale], _keyPathPrefix);
+          deleteKeysByPrefix(draft.validities[_locale], _keyPathPrefix);
         });
       }
+    };
+  });
+
+  // Keep plain copies of what the teardown above needs
+  $effect(() => {
+    teardownState = {
+      draft: entryDraft?.current,
+      locale,
+      keyPathPrefix,
     };
   });
 
@@ -444,67 +601,123 @@
     () => [values, locale, keyPath],
     () => {
       if (entryDraft?.current && locale && keyPath) {
-        const { defaultLocale } = entryDraft.current;
+        const fromNode = valuesFromNode;
 
-        values ??= /** @type {Record<string, any>} */ (
-          unflatten(getDefaultValues({ fields, locale, defaultLocale }))
-        );
-        values.__sc_component_name = componentName;
+        valuesFromNode = false;
 
-        // Reconcile the values parsed from the document with the component’s field definitions,
-        // which may have changed since the document was written. Unlike an entry draft, missing
-        // values are not filled in, because these values live in the document text and doing so
-        // would rewrite it just by opening the entry
-        const normalizedValues = unflatten(
-          normalizeContent({
-            fields,
-            content: flatten(values),
-            locale,
-            defaultLocale,
-            fillDefaults: false,
-          }),
-        );
+        const reconciledValues = reconcileComponentValues({
+          values,
+          fields,
+          componentName,
+          locale,
+          defaultLocale: entryDraft.current.defaultLocale,
+        });
 
-        // Only reassign when something actually changed; `normalizeContent()` is idempotent, but a
-        // fresh object on every run would retrigger this effect forever
-        if (!equal(normalizedValues, values)) {
-          values = normalizedValues;
+        // Only reassign when something actually changed, or this would run forever
+        if (reconciledValues !== values) {
+          values = reconciledValues;
+        }
+
+        // The node already holds these values, so they don’t have to be reported to it (block mode)
+        if (fromNode) {
+          previousValues = values;
         }
 
         if (!equal(values, currentValues)) {
-          const newEntries = Object.fromEntries(
-            Object.entries(flatten(values)).map(([key, value]) => [
-              `${keyPathPrefix}${key}`,
-              value,
-            ]),
+          const draftState = /** @type {EntryDraftState} */ (entryDraft);
+
+          const flatValues = flattenWithPrefix(
+            /** @type {Record<string, any>} */ (values),
+            keyPathPrefix,
           );
 
-          Object.assign(entryDraft.current[valueStoreKey][locale], newEntries);
+          // This runs from an effect, so the write to the draft is deferred. The draft is looked up
+          // again, as it may have been replaced by then, e.g. reset after a save
+          deferDraftWrite(() => {
+            const draft = draftState.current;
+
+            // Lexical unmounts the component on its own schedule, which may come after the draft
+            // has been closed
+            /* v8 ignore next 3 -- the editor is closed between the effect and this microtask */
+            if (!draft) {
+              return;
+            }
+
+            if (!unmounted) {
+              // The node’s data replaces the values as a whole, e.g. a list item an undo removes,
+              // while the components nested in the fields keep theirs
+              if (fromNode) {
+                deleteOwnKeysByPrefix(draft[valueStoreKey][locale], keyPathPrefix);
+              }
+
+              Object.assign(draft[valueStoreKey][locale], flatValues);
+            }
+          });
+        }
+
+        // A new component without fields skips the dialog, so it’s inserted right away (dialog mode
+        // only; block mode reports the values whenever they change)
+        if (mode === 'dialog' && !hasFields && isNewComponent) {
+          isNewComponent = false;
+          onChange(new CustomEvent('update', { detail: values }));
         }
       }
     },
   );
 
   // Block mode: forward onChange whenever currentValues change
-  $effect(() => {
-    if (mode === 'dialog') return;
-
-    void [currentValues];
-
-    untrack(() => {
-      if (!equal(previousValues, currentValues)) {
+  watch(
+    () => [mode, currentValues],
+    () => {
+      if (mode !== 'dialog' && !equal(previousValues, currentValues)) {
         onChange(new CustomEvent('update', { detail: currentValues }));
         previousValues = currentValues;
       }
-    });
-  });
+    },
+  );
 </script>
 
+{#snippet fieldEditors(
+  /**
+   * @type {{
+   * typedPrefix: string,
+   * observe: boolean,
+   * inline?: boolean,
+   * }}
+   */ { typedPrefix, observe, inline: inlineField = false },
+)}
+  {#each fields as fieldConfig (fieldConfig.name)}
+    {#snippet fieldEditor()}
+      <FieldEditor
+        {locale}
+        keyPath="{keyPathPrefix}{fieldConfig.name}"
+        typedKeyPath="{typedPrefix}{fieldConfig.name}"
+        {fieldConfig}
+        context="rich-text-editor-component"
+        {componentName}
+        {valueStoreKey}
+        inline={inlineField}
+      />
+    {/snippet}
+    {#if observe}
+      <VisibilityObserver>
+        {@render fieldEditor()}
+      </VisibilityObserver>
+    {:else}
+      {@render fieldEditor()}
+    {/if}
+  {/each}
+{/snippet}
+
 {#if mode === 'dialog'}
-  <!-- Dialog mode: compact placeholder that opens a dialog on click -->
+  <!-- Dialog mode: compact placeholder that opens a dialog on click, unless there are no fields;
+  it can still be focused then, to be removed with the Backspace key -->
+  <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
   <span
-    role="button"
+    role={hasFields ? 'button' : 'img'}
     class="component {inline ? 'inline' : 'block'} placeholder"
+    class:static={!hasFields}
+    class:thumbnail-only={!!thumbnailSource && !displayText}
     bind:this={wrapper}
     contenteditable="false"
     tabindex="0"
@@ -516,135 +729,154 @@
       openDialog();
     }}
     onkeydown={(event) => {
-      if (event.key === 'Enter') {
+      // Activate the button with the Enter or Space key, like a native one. The Space key would
+      // otherwise reach the rich text editor
+      if (event.key === 'Enter' || event.key === ' ') {
         event.preventDefault();
         openDialog();
       }
 
       if (event.key === 'Backspace') {
         event.preventDefault();
-        onChange(new CustomEvent('remove'));
+
+        if (!readonly) {
+          onChange(new CustomEvent('remove'));
+        }
       }
     }}
   >
-    {displayText}
+    {#if thumbnailSource}
+      <Image
+        asset={thumbnailSource.asset}
+        src={thumbnailSource.url}
+        variant="icon"
+        cover
+        onError={() => {
+          // Show the text instead of a generic file icon
+          const { asset, url } = /** @type {MediaFieldSource} */ (thumbnailSource);
+
+          brokenThumbnail = asset ?? url;
+        }}
+      />
+    {/if}
+    {#if displayText}
+      <span role="none">{displayText}</span>
+    {/if}
   </span>
 
-  <Dialog
-    title={label}
-    bind:open={dialogOpen}
-    size="large"
-    showOk={false}
-    showCancel={false}
-    onCancel={() => {
-      // The Escape key dismisses the dialog just like the Cancel button
-      handleCancel();
-    }}
-  >
-    <div role="none" class="fields">
-      {#if locale && keyPath}
-        {#each fields as fieldConfig (fieldConfig.name)}
-          <FieldEditor
-            {locale}
-            keyPath="{keyPathPrefix}{fieldConfig.name}"
-            typedKeyPath="{keyPathPrefix}{fieldConfig.name}"
-            {fieldConfig}
-            context="rich-text-editor-component"
-            {componentName}
-            {valueStoreKey}
+  {#if hasFields}
+    <Dialog
+      title={label}
+      bind:open={dialogOpen}
+      size="large"
+      showOk={false}
+      showCancel={false}
+      onCancel={() => {
+        // The Escape key dismisses the dialog just like the Cancel button
+        handleCancel();
+      }}
+    >
+      <div
+        role="none"
+        class="fields"
+        data-locale={locale}
+        data-component-path={componentPath}
+        {@attach attachEntryDraft}
+      >
+        {#if locale && keyPath}
+          {@render fieldEditors({ typedPrefix: keyPathPrefix, observe: false })}
+        {/if}
+      </div>
+      {#snippet footer()}
+        <!-- A read-only component can only be viewed, so the dialog can only be dismissed -->
+        {#if !readonly}
+          <Button
+            variant="secondary"
+            label={_('remove')}
+            onclick={() => {
+              handleRemove();
+            }}
           />
-        {/each}
-      {/if}
-    </div>
-    {#snippet footer()}
-      <Button
-        variant="secondary"
-        label={_('remove')}
-        onclick={() => {
-          handleRemove();
-        }}
-      />
-      <Spacer flex={true} />
-      <Button
-        variant="primary"
-        label={_(isNewComponent ? 'insert' : 'update')}
-        onclick={() => {
-          handleOk();
-        }}
-      />
-      <Button
-        variant="secondary"
-        label={_('cancel')}
-        onclick={() => {
-          handleCancel();
-        }}
-      />
-    {/snippet}
-  </Dialog>
+        {/if}
+        <Spacer flex={true} />
+        {#if !readonly}
+          <Button
+            variant="primary"
+            label={_(isNewComponent ? 'insert' : 'update')}
+            onclick={() => {
+              handleOk();
+            }}
+          />
+        {/if}
+        <Button
+          variant="secondary"
+          label={_('cancel')}
+          onclick={() => {
+            handleCancel();
+          }}
+        />
+      {/snippet}
+    </Dialog>
+  {/if}
+{:else if inlineControl}
+  <!-- Inline mode: the control of the only field, right within the text -->
+  <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+  <span
+    role="group"
+    class="component inline-field"
+    bind:this={wrapper}
+    contenteditable="false"
+    tabindex="0"
+    aria-label={label}
+    title={label}
+    data-key-path-prefix={keyPathPrefix}
+    data-component-name={componentName}
+    data-component-path={componentPath}
+    {@attach (element) => on(element, 'keydown', handleBlockKeyDown)}
+  >
+    {#if locale && keyPath}
+      {@render fieldEditors({ typedPrefix: typedKeyPathPrefix, observe: false, inline: true })}
+    {/if}
+  </span>
 {:else}
   <!-- Block mode: expandable block with ObjectHeader -->
   <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
   <div
     role="group"
     class="component {inline ? 'inline' : 'block'} wrapper"
-    class:expanded
+    class:expanded={hasFields && expanded}
     bind:this={wrapper}
     contenteditable="false"
     tabindex="0"
     aria-label={headerLabel}
     data-key-path-prefix={keyPathPrefix}
     data-component-name={componentName}
-    onkeydowncapture={(event) => {
-      // Allow to select all in any `TextInput` within the component below using Ctrl+A. Svelte
-      // delegates `keydown` to the root, which the event never reaches once it’s stopped, so the
-      // block’s own handling has to happen here as well
-      event.stopPropagation();
-
-      if (
-        !(/** @type {HTMLElement} */ (event.target).matches('button, input, textarea')) &&
-        event.key !== 'Tab'
-      ) {
-        event.preventDefault();
-      }
-
-      if (event.target === wrapper && event.key === 'Backspace') {
-        onChange(new CustomEvent('remove'));
-      }
-    }}
+    data-component-path={componentPath}
+    {@attach (element) => on(element, 'keydown', handleBlockKeyDown)}
   >
-    <ObjectHeader label={headerLabel} controlId="object-{fieldId}-item-list" bind:expanded>
+    <ObjectHeader
+      label={headerLabel}
+      controlId="object-{fieldId}-item-list"
+      expandable={hasFields}
+      bind:expanded
+    >
       {#snippet endContent()}
-        <Button
-          size="small"
-          iconic
-          aria-label={_('remove')}
-          onclick={() => {
-            onChange(new CustomEvent('remove'));
-          }}
-        >
-          {#snippet startIcon()}
-            <Icon name="close" />
-          {/snippet}
-        </Button>
+        {#if !readonly}
+          <RemoveButton
+            onclick={() => {
+              onChange(new CustomEvent('remove'));
+            }}
+          />
+        {/if}
       {/snippet}
     </ObjectHeader>
-    <div role="none" class="item-list" id="object-{fieldId}-item-list">
-      {#if locale && keyPath && expanded}
-        {#each fields as fieldConfig (fieldConfig.name)}
-          <VisibilityObserver>
-            <FieldEditor
-              {locale}
-              keyPath="{keyPathPrefix}{fieldConfig.name}"
-              typedKeyPath="{typedKeyPathPrefix}{fieldConfig.name}"
-              {fieldConfig}
-              context="rich-text-editor-component"
-              {componentName}
-              {valueStoreKey}
-            />
-          </VisibilityObserver>
-        {/each}
-      {/if}
-    </div>
+    {#if hasFields}
+      <div role="none" class="item-list" id="object-{fieldId}-item-list">
+        {#if locale && keyPath && expanded}
+          {@render fieldEditors({ typedPrefix: typedKeyPathPrefix, observe: true })}
+        {/if}
+      </div>
+    {/if}
   </div>
 {/if}
 
@@ -687,7 +919,12 @@
     }
 
     /* Make the input fields compact within the built-in image component */
-    &:is([data-component-name='image'], [data-component-name='linked-image']) {
+    &:is(
+      [data-component-name='image'],
+      [data-component-name='linked-image'],
+      [data-component-name='uncaptioned-image'],
+      [data-component-name='uncaptioned-linked-image']
+    ) {
       :global {
         @media (768px <= width) {
           /* Hide the bottom border */
@@ -718,7 +955,44 @@
     }
   }
 
+  .inline-field {
+    /* Make the controls as compact as the text around them allows */
+    --sui-textbox-singleline-min-width: 8em;
+    --sui-combobox-min-width: 6em;
+    display: inline-flex;
+    align-items: center;
+    vertical-align: middle;
+    margin-inline: 2px;
+    border-radius: var(--sui-control-medium-border-radius);
+    padding: 2px;
+    background-color: var(--sui-secondary-background-color);
+    white-space: normal;
+    -webkit-user-select: none;
+    user-select: none;
+
+    &:focus {
+      outline: 2px solid var(--sui-primary-accent-color-translucent);
+      outline-offset: 1px;
+    }
+
+    :global {
+      .field.inline {
+        display: inline-flex;
+        align-items: center;
+      }
+
+      /* Only the control itself, not the text box within a number input */
+      .field.inline > .sui:is(.text-input, .number-input, .combobox) {
+        margin: 0;
+        width: auto;
+      }
+    }
+  }
+
   .placeholder {
+    --icon-size: 20px; /* Thumbnail size */
+    align-items: center;
+    gap: 0.4em;
     border: dashed 1px currentColor;
     border-color: hsl(from currentColor h s l / 0.5);
     border-radius: 2px;
@@ -727,7 +1001,7 @@
     -webkit-user-select: none;
     user-select: none;
 
-    &:hover {
+    &:not(.static):hover {
       border-color: currentColor;
     }
 
@@ -736,12 +1010,27 @@
       outline-offset: 1px;
     }
 
+    &.inline {
+      display: inline-flex;
+    }
+
     &.block {
+      display: flex;
       width: fit-content;
     }
 
-    &.inline:not(:first-child) {
-      margin-inline-start: var(--sui-paragraph-margin);
+    /* Center the thumbnail on the line rather than sitting it on the baseline */
+    &:has(:global(.preview)) {
+      vertical-align: middle;
+    }
+
+    &.thumbnail-only {
+      padding: 2px;
+    }
+
+    /* A component without fields can’t be edited */
+    &.static {
+      cursor: default;
     }
   }
 

@@ -3,10 +3,13 @@ import { page } from 'vitest/browser';
 import { render } from 'vitest-browser-svelte';
 
 import { appIconURLs } from '$lib/services/app/branding';
-import { announcedPageStatus } from '$lib/services/app/navigation';
+import { missingBrowserFeatures } from '$lib/services/app/browser-support';
+import { installPrompt } from '$lib/services/app/install';
+import { announcedPageStatus, mainAreaTitle, overlayTitle } from '$lib/services/app/navigation';
 import { backendName } from '$lib/services/backends';
-import { cmsConfigLoaded } from '$lib/services/config';
+import { cmsConfig, cmsConfigLoaded } from '$lib/services/config';
 import { dataLoaded } from '$lib/services/contents';
+import { showContentOverlay } from '$lib/services/contents/editor';
 import { user } from '$lib/services/user/account.svelte';
 import { auth } from '$lib/services/user/auth.svelte';
 import { env } from '$lib/services/user/env.svelte';
@@ -66,10 +69,40 @@ describe('App', () => {
       announcedPageStatus.current,
     );
 
+    // The dragged item of a sortable list is left faint
+    const dragged = document.createElement('div');
+
+    dragged.className = 'drag-placeholder';
+    container.append(dragged);
+    expect(getComputedStyle(dragged).opacity).toBe('0.25');
+    dragged.remove();
+
     // Neither is there until the logo has been processed
     appIconURLs.current = undefined;
     await expect.poll(() => document.querySelector('link[rel="apple-touch-icon"]')).toBeNull();
     expect(document.querySelector('link[rel="manifest"]')).toBeNull();
+  });
+
+  test('doesn’t load the configuration in an unsupported browser', async () => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    missingBrowserFeatures.current = ['Iterator helpers'];
+    cmsConfig.current = undefined;
+
+    try {
+      await render(App, { config });
+
+      await expect
+        .element(page.getByRole('alert'))
+        .toMatchTextContent('Your browser is not supported.');
+      expect(cmsConfigLoaded.current).toBe(false);
+      expect(consoleError).toHaveBeenCalledWith('Unsupported browser. Missing features:', [
+        'Iterator helpers',
+      ]);
+    } finally {
+      missingBrowserFeatures.current = [];
+      consoleError.mockRestore();
+    }
   });
 
   test('shows the app once signed in and the data is loaded', async () => {
@@ -84,10 +117,37 @@ describe('App', () => {
     await expect.element(page.getByRole('toolbar', { name: 'Global' })).toBeVisible();
     await expect.element(page.getByRole('group', { name: 'Content Library' })).toBeInTheDocument();
 
+    // The document is titled after the main area, or after the overlay covering it. On the narrow
+    // test viewport the collection index has no main area, so the titles are set by hand
+    expect(document.title).toBe('Acme CMS');
+    mainAreaTitle.current = 'Posts Collection';
+    await expect.poll(() => document.title).toBe('Posts Collection – Acme CMS');
+    overlayTitle.current = 'Posts › Hello';
+    await expect.poll(() => document.title).toBe('Posts › Hello – Acme CMS');
+    overlayTitle.current = '';
+    mainAreaTitle.current = '';
+
     // Signing out brings the entrance page back
     user.account = undefined;
     dataLoaded.current = false;
     await expect.element(page.getByRole('heading', { name: 'Acme CMS' })).toBeVisible();
+    await expect.poll(() => document.title).toBe('Acme CMS');
+  });
+
+  test('keeps the infobars out of the focus order while an overlay covers them', async () => {
+    const { container } = await render(App, { config });
+    const infobars = /** @type {HTMLElement} */ (container.querySelector('.infobars'));
+
+    expect(infobars).not.toHaveAttribute('inert');
+
+    try {
+      showContentOverlay.current = true;
+      await expect.poll(() => infobars.inert).toBe(true);
+    } finally {
+      showContentOverlay.current = false;
+    }
+
+    await expect.poll(() => infobars.inert).toBe(false);
   });
 
   test('opens external links in a new tab', async () => {
@@ -111,6 +171,19 @@ describe('App', () => {
       internal.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
       expect(internal.target).toBe('');
       internal.remove();
+
+      // The press can land on an element within the link
+      const nested = document.createElement('a');
+      const strong = document.createElement('strong');
+
+      nested.href = 'https://example.com/guide';
+      strong.textContent = 'Guide';
+      nested.appendChild(strong);
+      document.body.appendChild(nested);
+      strong.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+      expect(nested.target).toBe('_blank');
+      expect(nested.rel).toBe('noopener noreferrer');
+      nested.remove();
 
       // Anything else is left alone
       document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
@@ -150,6 +223,28 @@ describe('App', () => {
     } finally {
       header.remove();
       ncRoot.remove();
+    }
+  });
+
+  test('keeps the install prompt the browser offers before the account menu is opened', async () => {
+    const { unmount } = await render(App, { config });
+
+    const event = Object.assign(new Event('beforeinstallprompt', { cancelable: true }), {
+      prompt: vi.fn(),
+    });
+
+    try {
+      window.dispatchEvent(event);
+      expect(event.defaultPrevented).toBe(true);
+      expect(installPrompt.current).toBe(event);
+
+      // The listeners are removed with the app
+      unmount();
+      installPrompt.current = null;
+      window.dispatchEvent(event);
+      expect(installPrompt.current).toBeNull();
+    } finally {
+      installPrompt.current = null;
     }
   });
 });

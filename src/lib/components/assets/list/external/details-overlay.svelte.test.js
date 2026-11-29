@@ -1,4 +1,3 @@
-import { sleep } from '@sveltia/utils/misc';
 import { beforeEach, describe, expect, test, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 import { render } from 'vitest-browser-svelte';
@@ -97,6 +96,16 @@ describe('DetailsOverlay', () => {
       .toBe('https://cdn.example.com/images/song.mp3');
   });
 
+  test('skips the assets that can’t be previewed', async () => {
+    overlaidExternalAssetId.current = 'images/song.mp3';
+
+    await render(DetailsOverlay);
+
+    // The archive listed next isn’t opened in the overlay from the list either
+    await expect.element(page.getByRole('button', { name: 'Previous Asset' })).toBeEnabled();
+    await expect.element(page.getByRole('button', { name: 'Next Asset' })).toBeDisabled();
+  });
+
   test('shows a PDF in a frame', async () => {
     overlaidExternalAssetId.current = 'images/doc.pdf';
 
@@ -141,7 +150,6 @@ describe('DetailsOverlay', () => {
     await expect.element(page.getByRole('menuitem', { name: 'Download' })).toBeVisible();
 
     // The copy options are a submenu there
-    await sleep(150);
     await page.getByRole('menuitem', { name: 'Copy' }).click();
     await expect.element(page.getByRole('menuitem', { name: 'Public URL' })).toBeVisible();
   });

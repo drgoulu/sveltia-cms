@@ -1,11 +1,17 @@
 import { sleep } from '@sveltia/utils/misc';
-import { beforeEach, describe, expect, test, vi } from 'vitest';
-import { page } from 'vitest/browser';
+import { beforeEach, describe, expect, onTestFinished, test, vi } from 'vitest';
+import { page, userEvent } from 'vitest/browser';
 import { render } from 'vitest-browser-svelte';
 
+import { createSubfolder } from '$lib/services/assets/data/subfolder';
 import { globalAssetFolder } from '$lib/services/assets/folders';
 import { selectAssetsView, showContentOverlay } from '$lib/services/contents/editor';
-import { duplicates } from '$lib/services/contents/fields/file/duplicates.svelte';
+import { duplicatesRequest } from '$lib/services/contents/fields/file/duplicates.svelte';
+import { listAssets } from '$lib/services/contents/fields/file/helpers';
+import {
+  convertFileItemToAsset,
+  getUnsavedAssets,
+} from '$lib/services/contents/fields/file/process';
 import {
   FRAME_ORIGIN as CLOUDINARY_ORIGIN,
   activated as cloudinaryActivated,
@@ -20,10 +26,21 @@ import {
   createMockExternalAsset,
   createMockImageFile,
   initTestConfig,
+  serveMediaFolderAtSiteRoot,
   setAssets,
 } from '$lib/test/config';
+import { createFileDropEvent } from '$lib/test/drop';
+import { getShownToastText, waitForToastsToHide } from '$lib/test/toast';
 
 import SelectAssetsDialog from './select-assets-dialog.svelte';
+
+vi.mock('$lib/services/contents/fields/file/helpers', { spy: true });
+vi.mock('$lib/services/contents/fields/file/process', { spy: true });
+
+vi.mock('$lib/services/assets/data/subfolder', async (importOriginal) => ({
+  .../** @type {object} */ (await importOriginal()),
+  createSubfolder: vi.fn(),
+}));
 
 /**
  * @import { MediaLibraryService } from '$lib/types/private';
@@ -71,36 +88,30 @@ const renderDialog = async (props = {}, service = {}) => {
 };
 
 /**
- * Drop the given files onto the dialog, the way a browser does when files are dropped from the
- * desktop: each item resolves to a file system entry.
+ * Drop the given files onto the drop target.
  * @param {File[]} files Files.
  */
 const dropFiles = (files) => {
-  const event = new Event('drop', { bubbles: true, cancelable: true });
+  /** @type {HTMLElement} */ (document.querySelector('.drop-target')).dispatchEvent(
+    createFileDropEvent(files),
+  );
+};
 
-  Object.defineProperty(event, 'dataTransfer', {
-    value: {
-      dropEffect: '',
-      items: files.map((file) => ({
-        /**
-         * Get the entry.
-         * @returns {any} File entry.
-         */
-        webkitGetAsEntry: () => ({
-          name: file.name,
-          isFile: true,
-          /**
-           * Read the file.
-           * @param {(file: File) => void} callback Callback.
-           * @returns {void} Nothing.
-           */
-          file: (callback) => callback(file),
-        }),
-      })),
-    },
-  });
+/**
+ * Drag files over the dialog, and tell whether the drop indicator then appears.
+ * @returns {Promise<boolean>} Whether the indicator is shown.
+ */
+const isDropIndicatorShownOnDragOver = async () => {
+  /** @type {HTMLElement} */ (document.querySelector('.drop-target')).dispatchEvent(
+    new DragEvent('dragover', {
+      bubbles: true,
+      cancelable: true,
+      dataTransfer: new DataTransfer(),
+    }),
+  );
+  await sleep(100);
 
-  /** @type {HTMLElement} */ (document.querySelector('.drop-target')).dispatchEvent(event);
+  return !!document.querySelector('.drop-indicator');
 };
 
 /**
@@ -112,8 +123,6 @@ const waitForGrid = async (count) => {
   await expect
     .poll(() => document.querySelectorAll('#select-assets-grid [role="option"]').length)
     .toBe(count);
-  // A Sveltia UI list box starts handling clicks 100 ms after it’s mounted
-  await sleep(150);
 };
 
 describe('SelectAssetsDialog', () => {
@@ -158,8 +167,8 @@ describe('SelectAssetsDialog', () => {
       locations
         .getByRole('option')
         .elements()
-        // The selected option has a check icon
-        .map((el) => el.textContent?.trim().replace(/\s*check$/, '')),
+        // Each option has a start icon, and the selected option also has a check icon
+        .map((el) => el.querySelector('.label')?.textContent?.trim()),
     ).toEqual(['Global Assets', 'Test Cloud', 'Enter URL', 'Lorem Picsum']);
     await expect
       .element(locations.getByRole('option', { name: 'Global Assets' }))
@@ -180,6 +189,482 @@ describe('SelectAssetsDialog', () => {
     );
   });
 
+  describe('with subfolders', () => {
+    beforeEach(async () => {
+      const folder = globalAssetFolder.current;
+
+      assets.push(
+        createMockAsset({
+          name: 'd.png',
+          folderPath: 'static/uploads/2024',
+          file: await createMockImageFile({ name: 'd.png' }),
+          asset: { folder },
+        }),
+        createMockAsset({
+          name: 'e.png',
+          folderPath: 'static/uploads/2024/summer',
+          file: await createMockImageFile({ name: 'e.png' }),
+          asset: { folder },
+        }),
+      );
+      setAssets(assets);
+    });
+
+    test('browses the folder by subfolder, with a breadcrumb leading back', async () => {
+      const { onSelect } = await renderDialog();
+      const dialog = page.getByRole('dialog', { name: 'Select Image' });
+      const folders = dialog.getByRole('listbox', { name: 'Folders' });
+
+      // The folder root: the assets right in it, and its subfolders
+      await waitForGrid(2);
+      await expect.element(folders.getByRole('option', { name: '2024' })).toBeVisible();
+      expect(folders.getByRole('option').elements()).toHaveLength(1);
+      expect(dialog.getByRole('navigation').elements()).toHaveLength(0);
+
+      await folders.getByRole('option', { name: '2024' }).click();
+      await waitForGrid(1);
+      expect(document.querySelector('#select-assets-grid [role="option"]')).toHaveAttribute(
+        'data-value',
+        'static/uploads/2024/d.png',
+      );
+      await expect.element(folders.getByRole('option', { name: 'summer' })).toBeVisible();
+
+      const breadcrumb = dialog.getByRole('navigation', { name: 'Folder' });
+
+      await expect.element(breadcrumb).toMatchTextContent('Global Assets chevron_right 2024');
+
+      await folders.getByRole('option', { name: 'summer' }).click();
+      await waitForGrid(1);
+      await expect
+        .element(breadcrumb)
+        .toMatchTextContent('Global Assets chevron_right 2024 chevron_right summer');
+      expect(dialog.getByRole('listbox', { name: 'Folders' }).elements()).toHaveLength(0);
+
+      // An asset in a subfolder is picked like any other
+      await getOption('static/uploads/2024/summer/e.png').click();
+      await dialog.getByRole('button', { name: 'Insert' }).click();
+      await vi.waitFor(() =>
+        expect(onSelect).toHaveBeenCalledWith([
+          { asset: expect.objectContaining({ path: 'static/uploads/2024/summer/e.png' }) },
+        ]),
+      );
+    });
+
+    test('goes back through the breadcrumb, and searches the whole folder', async () => {
+      await renderDialog();
+
+      const dialog = page.getByRole('dialog', { name: 'Select Image' });
+      const folders = dialog.getByRole('listbox', { name: 'Folders' });
+
+      await waitForGrid(2);
+      await folders.getByRole('option', { name: '2024' }).click();
+      await waitForGrid(1);
+      await folders.getByRole('option', { name: 'summer' }).click();
+      await waitForGrid(1);
+
+      await dialog.getByRole('navigation').getByRole('button', { name: '2024' }).click();
+      await waitForGrid(1);
+      await expect.element(folders.getByRole('option', { name: 'summer' })).toBeVisible();
+
+      await dialog.getByRole('navigation').getByRole('button', { name: 'Global Assets' }).click();
+      await waitForGrid(2);
+      expect(dialog.getByRole('navigation').elements()).toHaveLength(0);
+
+      // A search looks through every subfolder, listing the matches with their paths
+      await page.getByRole('searchbox', { name: 'Search for Images' }).fill('e');
+      await waitForGrid(1);
+      expect(document.querySelector('#select-assets-grid .name')).toHaveTextContent(
+        '2024/summer/e.png',
+      );
+      expect(dialog.getByRole('listbox', { name: 'Folders' }).elements()).toHaveLength(0);
+    });
+
+    test('neither creates nor uploads anything within a read-only folder', async () => {
+      // A read-only asset collection is offered to every field, which can still pick from it
+      const { onSelect } = await renderDialog({
+        assetLibraryFolderMap: {
+          global: { folder: { ...globalAssetFolder.current, readonly: true }, enabled: true },
+        },
+      });
+
+      const dialog = page.getByRole('dialog', { name: 'Select Image' });
+
+      await waitForGrid(2);
+      await expect.element(dialog.getByRole('button', { name: 'Upload' })).toBeDisabled();
+      await dialog
+        .getByRole('listbox', { name: 'Folders' })
+        .getByRole('option', { name: '2024' })
+        .click();
+      await waitForGrid(1);
+
+      await expect.element(dialog.getByRole('button', { name: 'New Folder' })).toBeDisabled();
+      await expect.element(dialog.getByRole('button', { name: 'Upload' })).toBeDisabled();
+
+      // The drop zone is disabled, so dragging files over it doesn’t invite a drop, and a dropped
+      // file is ignored rather than headed for the folder
+      expect(await isDropIndicatorShownOnDragOver()).toBe(false);
+      dropFiles([await createMockImageFile({ name: 'index.png' })]);
+      await waitForGrid(1);
+      await expect.element(dialog.getByRole('button', { name: 'Insert' })).toBeDisabled();
+      expect(onSelect).not.toHaveBeenCalled();
+    });
+
+    test('neither creates nor uploads anything in a folder the CMS is served from', async () => {
+      serveMediaFolderAtSiteRoot();
+
+      assets.push(
+        createMockAsset({
+          name: 'logo.png',
+          folderPath: 'static/uploads/admin',
+          file: await createMockImageFile({ name: 'logo.png' }),
+          asset: { folder: globalAssetFolder.current },
+        }),
+      );
+      setAssets(assets);
+
+      const { onSelect } = await renderDialog();
+      const dialog = page.getByRole('dialog', { name: 'Select Image' });
+
+      await waitForGrid(2);
+      await dialog
+        .getByRole('listbox', { name: 'Folders' })
+        .getByRole('option', { name: 'admin' })
+        .click();
+      await waitForGrid(1);
+
+      await expect.element(dialog.getByRole('button', { name: 'New Folder' })).toBeDisabled();
+      await expect.element(dialog.getByRole('button', { name: 'Upload' })).toBeDisabled();
+
+      // The drop zone is disabled, so dragging files over it doesn’t invite a drop, and a dropped
+      // file is ignored rather than headed for the folder
+      expect(await isDropIndicatorShownOnDragOver()).toBe(false);
+      dropFiles([await createMockImageFile({ name: 'index.png' })]);
+      await waitForGrid(1);
+      await expect.element(dialog.getByRole('button', { name: 'Insert' })).toBeDisabled();
+      expect(onSelect).not.toHaveBeenCalled();
+    });
+
+    test('creates a folder where the user is, and uploads there', async () => {
+      vi.mocked(createSubfolder).mockResolvedValue(undefined);
+
+      const { onSelect } = await renderDialog();
+      const dialog = page.getByRole('dialog', { name: 'Select Image' });
+
+      await waitForGrid(2);
+      await dialog
+        .getByRole('listbox', { name: 'Folders' })
+        .getByRole('option', { name: '2024' })
+        .click();
+      await waitForGrid(1);
+
+      await dialog.getByRole('button', { name: 'New Folder' }).click();
+
+      const newFolder = page.getByRole('dialog', { name: 'New Folder' });
+
+      await expect
+        .element(
+          newFolder.getByText(
+            'The new folder will be created in “\u2068/static/uploads/2024\u2069”.',
+          ),
+        )
+        .toBeVisible();
+      // The names in the browsed directory are taken
+      await newFolder.getByRole('textbox', { name: 'Folder Name' }).fill('summer');
+      await expect.element(newFolder.getByRole('button', { name: 'Create' })).toBeDisabled();
+      await newFolder.getByRole('textbox', { name: 'Folder Name' }).fill('autumn');
+      await newFolder.getByRole('button', { name: 'Create' }).click();
+      await vi.waitFor(() =>
+        expect(createSubfolder).toHaveBeenCalledWith('static/uploads/2024/autumn'),
+      );
+
+      // A dropped file goes to the subfolder being browsed
+      const file = await createMockImageFile({ name: 'new.png' });
+
+      expect(await isDropIndicatorShownOnDragOver()).toBe(true);
+      dropFiles([file]);
+      await waitForGrid(2);
+      await dialog.getByRole('button', { name: 'Insert' }).click();
+
+      await vi.waitFor(() =>
+        expect(onSelect).toHaveBeenCalledWith([
+          { file, folder: globalAssetFolder.current, subfolderPath: '2024', replace: false },
+        ]),
+      );
+    });
+
+    test('refuses the name of a folder leading to another asset folder', async () => {
+      await initTestConfig({
+        media_libraries: { stock_assets: { providers: ['picsum'] } },
+        collections: [
+          {
+            name: 'projects',
+            folder: 'content/projects',
+            media_folder: '/static/uploads/projects',
+            fields: [{ name: 'title', widget: 'string' }],
+          },
+        ],
+      });
+
+      await renderDialog();
+
+      const dialog = page.getByRole('dialog', { name: 'Select Image' });
+
+      await waitForGrid(2);
+      await dialog.getByRole('button', { name: 'New Folder' }).click();
+
+      const newFolder = page.getByRole('dialog', { name: 'New Folder' });
+
+      // The collection’s own folder isn’t listed, but a new folder can’t take its name
+      await newFolder.getByRole('textbox', { name: 'Folder Name' }).fill('projects');
+      await expect.element(newFolder.getByRole('button', { name: 'Create' })).toBeDisabled();
+      await newFolder.getByRole('textbox', { name: 'Folder Name' }).fill('portfolio');
+      await expect.element(newFolder.getByRole('button', { name: 'Create' })).toBeEnabled();
+    });
+
+    test('only asks to replace a file in the directory the dropped file goes to', async () => {
+      const { onSelect } = await renderDialog();
+      const dialog = page.getByRole('dialog', { name: 'Select Image' });
+
+      await waitForGrid(2);
+
+      // `d.png` is in a subfolder, not in the folder root the file goes to
+      const file = await createMockImageFile({ name: 'd.png', width: 5 });
+
+      dropFiles([file]);
+      await waitForGrid(3);
+      expect(duplicatesRequest.current).toBeUndefined();
+      await dialog.getByRole('button', { name: 'Insert' }).click();
+
+      await vi.waitFor(() =>
+        expect(onSelect).toHaveBeenCalledWith([
+          { file, folder: globalAssetFolder.current, subfolderPath: '', replace: false },
+        ]),
+      );
+    });
+
+    test('selects a folder instead of files', async () => {
+      const { onSelect } = await renderDialog({
+        kind: undefined,
+        selectFolder: true,
+        fieldConfig: { name: 'folder', widget: 'file', select_folder: true },
+        assetLibraryFolderMap: {
+          global: { folder: globalAssetFolder.current, enabled: true },
+          entry: {
+            folder: { ...globalAssetFolder.current, collectionName: 'posts', entryRelative: true },
+            enabled: true,
+          },
+        },
+      });
+
+      const dialog = page.getByRole('dialog', { name: 'Select Folder' });
+      const locations = dialog.getByRole('listbox', { name: 'Locations' });
+      const folders = dialog.getByRole('listbox', { name: 'Folders' });
+      const status = dialog.getByRole('status');
+
+      await expect.element(dialog).toBeInTheDocument();
+      // Only the folders that can be browsed are offered: no entry-relative folder, no cloud
+      // storage, no URL input and no stock photos
+      expect(
+        locations
+          .getByRole('option')
+          .elements()
+          .map((el) => el.querySelector('.label')?.textContent?.trim()),
+      ).toEqual(['Global Assets']);
+      // Nothing to search or upload, and no files are listed
+      expect(dialog.getByRole('searchbox').elements()).toHaveLength(0);
+      expect(dialog.getByRole('button', { name: 'Upload' }).elements()).toHaveLength(0);
+      await expect.element(folders.getByRole('option', { name: '2024' })).toBeVisible();
+      expect(document.querySelectorAll('#select-assets-grid [role="option"]')).toHaveLength(0);
+
+      // The folder being browsed is the one to be selected, unless a subfolder is
+      await expect
+        .element(status)
+        .toHaveTextContent('Selected folder: \u2068/static/uploads\u2069');
+      await expect.element(dialog.getByRole('button', { name: 'Select' })).toBeEnabled();
+
+      const folder2024 = folders.getByRole('option', { name: '2024' });
+
+      // A click selects a subfolder, and another click clears the selection
+      await folder2024.click();
+      await expect.element(folder2024).toHaveAttribute('aria-selected', 'true');
+      await expect
+        .element(status)
+        .toHaveTextContent('Selected folder: \u2068/static/uploads/2024\u2069');
+      await folder2024.click();
+      await expect.element(folder2024).toHaveAttribute('aria-selected', 'false');
+      await expect
+        .element(status)
+        .toHaveTextContent('Selected folder: \u2068/static/uploads\u2069');
+
+      // A double click opens it
+      await folder2024.dblClick();
+      await expect
+        .element(dialog.getByRole('navigation', { name: 'Folder' }))
+        .toMatchTextContent('Global Assets chevron_right 2024');
+      await expect
+        .element(status)
+        .toHaveTextContent('Selected folder: \u2068/static/uploads/2024\u2069');
+
+      // The arrow keys move the selection through the subfolders, and the Enter key opens one
+      const summer = folders.getByRole('option', { name: 'summer' });
+
+      await expect.element(summer).toBeVisible();
+      /** @type {HTMLElement} */ (folders.element()).focus();
+      await userEvent.keyboard('{ArrowDown}');
+      await expect.element(summer).toHaveAttribute('aria-selected', 'true');
+      await expect
+        .element(status)
+        .toHaveTextContent('Selected folder: \u2068/static/uploads/2024/summer\u2069');
+      await userEvent.keyboard('{Enter}');
+      await expect.element(dialog.getByText('This folder has no subfolders.')).toBeVisible();
+      // The folders are gone along with the focus, which is kept within the pane
+      await expect.poll(() => document.activeElement?.hasAttribute('data-focus-scope')).toBe(true);
+      await expect
+        .element(status)
+        .toHaveTextContent('Selected folder: \u2068/static/uploads/2024/summer\u2069');
+
+      // Going back clears the selection
+      await dialog.getByRole('navigation').getByRole('button', { name: '2024' }).click();
+      await expect.element(summer).toHaveAttribute('aria-selected', 'false');
+      await expect
+        .element(status)
+        .toHaveTextContent('Selected folder: \u2068/static/uploads/2024\u2069');
+      await summer.dblClick();
+      await expect.element(dialog.getByText('This folder has no subfolders.')).toBeVisible();
+
+      await dialog.getByRole('button', { name: 'Select' }).click();
+      await vi.waitFor(() =>
+        expect(onSelect).toHaveBeenCalledWith([{ folderPath: '/static/uploads/2024/summer' }]),
+      );
+    });
+
+    test('selects multiple folders, from anywhere in the folder', async () => {
+      const folder = globalAssetFolder.current;
+
+      assets.push(
+        createMockAsset({
+          name: 'f.png',
+          folderPath: 'static/uploads/2025',
+          file: await createMockImageFile({ name: 'f.png' }),
+          asset: { folder },
+        }),
+      );
+      setAssets(assets);
+
+      const { onSelect } = await renderDialog({
+        kind: undefined,
+        multiple: true,
+        selectFolder: true,
+        fieldConfig: { name: 'folders', widget: 'file', select_folder: true, multiple: true },
+      });
+
+      const dialog = page.getByRole('dialog', { name: 'Select Folder' });
+      const folders = dialog.getByRole('listbox', { name: 'Folders' });
+      const status = dialog.getByRole('status');
+      const folder2024 = folders.getByRole('option', { name: '2024' });
+      const folder2025 = folders.getByRole('option', { name: '2025' });
+
+      await expect.element(folder2024).toBeVisible();
+
+      // Without a selection, the folder being browsed is picked
+      await expect
+        .element(status)
+        .toHaveTextContent('Selected folder: \u2068/static/uploads\u2069');
+
+      // Clicks add folders to the selection, and remove them from it
+      await folder2024.click();
+      await folder2025.click();
+      await expect.element(folder2024).toHaveAttribute('aria-selected', 'true');
+      await expect.element(folder2025).toHaveAttribute('aria-selected', 'true');
+      await expect.element(status).toHaveTextContent('2 folders selected');
+      await folder2025.click();
+      await expect.element(folder2025).toHaveAttribute('aria-selected', 'false');
+      await expect
+        .element(status)
+        .toHaveTextContent('Selected folder: \u2068/static/uploads/2024\u2069');
+
+      // The selection is kept while another folder is browsed
+      await folder2024.dblClick();
+      await folders.getByRole('option', { name: 'summer' }).click();
+      await expect.element(status).toHaveTextContent('2 folders selected');
+      await dialog.getByRole('navigation').getByRole('button', { name: 'Global Assets' }).click();
+      await expect.element(folder2024).toHaveAttribute('aria-selected', 'true');
+
+      await dialog.getByRole('button', { name: 'Select' }).click();
+      await vi.waitFor(() =>
+        expect(onSelect).toHaveBeenCalledWith([
+          { folderPath: '/static/uploads/2024' },
+          { folderPath: '/static/uploads/2024/summer' },
+        ]),
+      );
+    });
+
+    test('offers nothing to select without a folder that can be browsed', async () => {
+      await renderDialog({
+        kind: undefined,
+        selectFolder: true,
+        fieldConfig: { name: 'folder', widget: 'file', select_folder: true },
+        assetLibraryFolderMap: {
+          entry: {
+            folder: { ...globalAssetFolder.current, collectionName: 'posts', entryRelative: true },
+            enabled: true,
+          },
+        },
+      });
+
+      const dialog = page.getByRole('dialog', { name: 'Select Folder' });
+
+      await expect.element(dialog).toBeInTheDocument();
+      expect(dialog.getByRole('option').elements()).toHaveLength(0);
+      expect(dialog.getByRole('status').elements()).toHaveLength(0);
+      await expect.element(dialog.getByRole('button', { name: 'Select' })).toBeDisabled();
+    });
+
+    test('keeps the focus in the pane when a folder is opened with the keyboard', async () => {
+      await renderDialog();
+
+      const dialog = page.getByRole('dialog', { name: 'Select Image' });
+      const folders = dialog.getByRole('listbox', { name: 'Folders' });
+
+      await waitForGrid(2);
+      /** @type {HTMLElement} */ (folders.element()).focus();
+      await userEvent.keyboard('{ArrowRight}');
+      await userEvent.keyboard('{Enter}');
+      await waitForGrid(1);
+
+      // The folders of the opened folder take the place of the others, keeping the focus
+      await expect.element(folders.getByRole('option', { name: 'summer' })).toBeVisible();
+      expect(document.activeElement).toBe(folders.element());
+
+      // A folder without subfolders has its files take the focus
+      await userEvent.keyboard('{ArrowRight}');
+      await userEvent.keyboard('{Enter}');
+      await expect
+        .element(dialog.getByRole('navigation'))
+        .toMatchTextContent('Global Assets chevron_right 2024 chevron_right summer');
+      await expect.poll(() => document.activeElement?.id).toBe('select-assets-grid');
+    });
+
+    test('lists the folder root again once another location has been picked', async () => {
+      await renderDialog();
+
+      const dialog = page.getByRole('dialog', { name: 'Select Image' });
+      const locations = dialog.getByRole('listbox', { name: 'Locations' });
+
+      await waitForGrid(2);
+      await dialog
+        .getByRole('listbox', { name: 'Folders' })
+        .getByRole('option', { name: '2024' })
+        .click();
+      await waitForGrid(1);
+
+      await locations.getByRole('option', { name: 'Enter URL' }).click();
+      await locations.getByRole('option', { name: 'Global Assets' }).click();
+      await waitForGrid(2);
+      expect(dialog.getByRole('navigation').elements()).toHaveLength(0);
+    });
+  });
+
   test('filters the listed assets', async () => {
     await renderDialog();
     await waitForGrid(2);
@@ -196,11 +681,15 @@ describe('SelectAssetsDialog', () => {
     const { onSelect } = await renderDialog({ kind: undefined });
     const dialog = page.getByRole('dialog', { name: 'Select File' });
 
-    await sleep(150);
+    // Files of any kind are listed
+    await expect.element(dialog.getByRole('listbox', { name: 'Available Files' })).toBeVisible();
     await dialog.getByRole('option', { name: 'Enter URL' }).click();
     await expect.element(dialog.getByText('Enter URL of the file:')).toBeInTheDocument();
 
-    await dialog.getByRole('textbox').fill(' https://example.com/x.pdf ');
+    // The prompt names the input
+    await dialog
+      .getByRole('textbox', { name: 'Enter URL of the file:' })
+      .fill(' https://example.com/x.pdf ');
     await dialog.getByRole('button', { name: 'Insert' }).click();
 
     await vi.waitFor(() =>
@@ -213,7 +702,6 @@ describe('SelectAssetsDialog', () => {
     const dialog = page.getByRole('dialog', { name: 'Select Image' });
 
     // The URL entry can be turned off
-    await sleep(150);
     expect(dialog.getByRole('option', { name: 'Enter URL' }).elements()).toHaveLength(0);
 
     props.canEnterURL = true;
@@ -222,10 +710,38 @@ describe('SelectAssetsDialog', () => {
 
     const insert = dialog.getByRole('button', { name: 'Insert' });
 
-    await dialog.getByRole('textbox').fill('https://example.com/x.png');
+    await dialog
+      .getByRole('textbox', { name: 'Enter URL of the image:' })
+      .fill('https://example.com/x.png');
     await expect.element(insert).toBeEnabled();
     await dialog.getByRole('textbox').fill(' ');
     await expect.element(insert).toBeDisabled();
+  });
+
+  test('selects the entered URL again on coming back from another location', async () => {
+    const { onSelect } = await renderDialog();
+    const dialog = page.getByRole('dialog', { name: 'Select Image' });
+    const insert = dialog.getByRole('button', { name: 'Insert' });
+
+    await dialog.getByRole('option', { name: 'Enter URL' }).click();
+    await dialog
+      .getByRole('textbox', { name: 'Enter URL of the image:' })
+      .fill('https://example.com/x.png');
+    await expect.element(insert).toBeEnabled();
+
+    // Nothing is selected in the repository folder
+    await dialog.getByRole('option', { name: 'Global Assets' }).click();
+    await expect.element(insert).toBeDisabled();
+
+    // The URL is still in the text box, and selected again
+    await dialog.getByRole('option', { name: 'Enter URL' }).click();
+    await expect.element(dialog.getByRole('textbox')).toHaveValue('https://example.com/x.png');
+    await expect.element(insert).toBeEnabled();
+    await insert.click();
+
+    await vi.waitFor(() =>
+      expect(onSelect).toHaveBeenCalledWith([{ url: 'https://example.com/x.png' }]),
+    );
   });
 
   test('lists the assets on a cloud storage service', async () => {
@@ -233,7 +749,6 @@ describe('SelectAssetsDialog', () => {
     const { onSelect } = await renderDialog({}, { list });
     const dialog = page.getByRole('dialog');
 
-    await sleep(150);
     await dialog.getByRole('option', { name: 'Test Cloud' }).click();
     await waitForGrid(1);
     expect(list).toHaveBeenCalledWith(expect.objectContaining({ kind: 'image' }));
@@ -248,10 +763,116 @@ describe('SelectAssetsDialog', () => {
     );
   });
 
+  describe('with a cloud storage prefix made of an entry field', () => {
+    const fieldConfig = {
+      name: 'image',
+      widget: 'image',
+      media_libraries: { test_cloud: { prefix: '{{fields.release}}/' } },
+    };
+
+    test('lists the folder of the entry', async () => {
+      const list = vi.fn().mockResolvedValue([]);
+
+      await renderDialog(
+        {
+          fieldConfig,
+          draft: {
+            collection: { _type: 'entry', name: 'posts', _i18n: { defaultLocale: 'en-US' } },
+            currentValues: { 'en-US': { release: 12 } },
+            files: {},
+          },
+          locale: 'en-US',
+        },
+        { list },
+      );
+
+      await page.getByRole('dialog').getByRole('option', { name: 'Test Cloud' }).click();
+
+      await vi.waitFor(() =>
+        expect(list).toHaveBeenCalledWith(
+          expect.objectContaining({
+            fieldConfig: expect.objectContaining({
+              media_libraries: { test_cloud: { prefix: '12/' } },
+            }),
+          }),
+        ),
+      );
+    });
+
+    test('asks for the value first, without touching the service', async () => {
+      const list = vi.fn().mockResolvedValue([]);
+
+      await renderDialog({ fieldConfig }, { list, upload: vi.fn() });
+
+      const dialog = page.getByRole('dialog');
+
+      await dialog.getByRole('option', { name: 'Test Cloud' }).click();
+
+      await expect
+        .element(dialog.getByRole('alert'))
+        .toMatchTextContent('Fill in the fields this location depends on');
+      await expect.element(dialog.getByRole('button', { name: 'Upload' })).not.toBeInTheDocument();
+      expect(list).not.toHaveBeenCalled();
+    });
+
+    test('leaves pending files out once closed, so they don’t go up later', async () => {
+      const upload = vi.fn();
+      const pendingFiles = [await createMockImageFile({ name: 'pending.png' })];
+
+      const { props, onClose } = await renderDialog(
+        {
+          fieldConfig,
+          pendingFiles,
+          assetLibraryFolderMap: { global: { folder: globalAssetFolder.current, enabled: false } },
+        },
+        { upload },
+      );
+
+      await expect.element(page.getByRole('dialog').getByRole('alert')).toBeInTheDocument();
+      expect(props.pendingFiles).toHaveLength(1);
+
+      await page.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click();
+      await vi.waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+      expect(props.pendingFiles).toEqual([]);
+      expect(upload).not.toHaveBeenCalled();
+    });
+  });
+
+  test('creates a folder on a cloud storage service that has folders', async () => {
+    const createFolder = vi.fn().mockResolvedValue(undefined);
+
+    const browse = vi.fn().mockResolvedValue({
+      assets: [createMockExternalAsset({ fileName: 'cloud.png' })],
+      folders: [],
+    });
+
+    await renderDialog({}, { list: vi.fn(), browse, createFolder });
+
+    const dialog = page.getByRole('dialog');
+
+    // The button is for the repository folder until a cloud service is picked
+    await expect.element(dialog.getByRole('button', { name: 'New Folder' })).toBeInTheDocument();
+    await dialog.getByRole('option', { name: 'Test Cloud' }).click();
+    await expect
+      .element(page.getByRole('listbox', { name: 'Folders' }))
+      .toMatchTextContent('images');
+    await dialog.getByRole('button', { name: 'New Folder' }).click();
+
+    const nameDialog = page.getByRole('dialog', { name: 'New Folder' });
+
+    await expect.element(nameDialog).toMatchTextContent('created in “\u2068Test Cloud\u2069”');
+    await nameDialog.getByRole('textbox').fill('docs');
+    await nameDialog.getByRole('button', { name: 'Create' }).click();
+
+    await vi.waitFor(() => expect(createFolder).toHaveBeenCalledWith('docs', expect.anything()));
+    await expect
+      .element(page.getByRole('listbox', { name: 'Folders' }))
+      .toMatchTextContent(/docs.*images/);
+  });
+
   test('shows the credit for a stock photo service', async () => {
     await renderDialog();
 
-    await sleep(150);
     await page.getByRole('option', { name: 'Lorem Picsum' }).click();
 
     await expect
@@ -265,7 +886,6 @@ describe('SelectAssetsDialog', () => {
     await initTestConfig({ media_libraries: { stock_assets: { providers: ['pexels'] } } });
     await renderDialog();
 
-    await sleep(150);
     await page.getByRole('option', { name: 'Pexels' }).click();
     await expect.element(page.getByRole('textbox', { name: /API Key/ })).toBeVisible();
     expect(page.getByRole('link', { name: /Photos provided by/ }).elements()).toHaveLength(0);
@@ -284,12 +904,54 @@ describe('SelectAssetsDialog', () => {
     try {
       await renderDialog();
 
-      await sleep(150);
       await page.getByRole('option', { name: 'Lorem Picsum' }).click();
       await expect
         .element(page.getByRole('option', { name: 'Lorem Picsum' }))
         .toHaveAttribute('aria-selected', 'true');
       expect(page.getByRole('link', { name: /Photos provided by/ }).elements()).toHaveLength(0);
+    } finally {
+      allStockAssetProviders.picsum = picsum;
+    }
+  });
+
+  test('lets a stock photo service know which photo has been inserted', async () => {
+    const { picsum } = allStockAssetProviders;
+
+    const photos = [
+      createMockExternalAsset({ fileName: 'a.jpg', folder: 'photos' }),
+      createMockExternalAsset({ fileName: 'b.jpg', folder: 'photos' }),
+    ];
+
+    // A failure doesn’t get in the way of the insertion
+    const trackDownload = vi.fn().mockRejectedValue(new Error('Boom'));
+
+    allStockAssetProviders.picsum = {
+      ...picsum,
+      list: vi.fn().mockResolvedValue(photos),
+      trackDownload,
+    };
+
+    try {
+      const { onSelect } = await renderDialog();
+      const dialog = page.getByRole('dialog');
+
+      await dialog.getByRole('option', { name: 'Lorem Picsum' }).click();
+      await waitForGrid(2);
+      // A photo picked and then replaced by another is not reported
+      await getOption('photos/a.jpg').click();
+      await getOption('photos/b.jpg').click();
+      await expect.element(getOption('photos/b.jpg')).toHaveAttribute('aria-selected', 'true');
+      expect(trackDownload).not.toHaveBeenCalled();
+
+      await dialog.getByRole('button', { name: 'Insert' }).click();
+
+      await vi.waitFor(() =>
+        expect(onSelect).toHaveBeenCalledWith([
+          { url: 'https://cdn.example.com/photos/b.jpg', credit: undefined },
+        ]),
+      );
+      expect(trackDownload).toHaveBeenCalledTimes(1);
+      expect(trackDownload).toHaveBeenCalledWith(photos[1], expect.anything());
     } finally {
       allStockAssetProviders.picsum = picsum;
     }
@@ -341,9 +1003,126 @@ describe('SelectAssetsDialog', () => {
 
     await vi.waitFor(() =>
       expect(onSelect).toHaveBeenCalledWith([
-        { file, folder: globalAssetFolder.current, replace: false },
+        { file, folder: globalAssetFolder.current, subfolderPath: '', replace: false },
       ]),
     );
+    // The very same `File` object is passed on, not a clone that would have to be read again
+    expect(onSelect.mock.calls[0][0][0].file).toBe(file);
+  });
+
+  test('lists only the existing files of the accepted types, but any dropped file', async () => {
+    const { onSelect } = await renderDialog({
+      kind: undefined,
+      accept: '.txt',
+      fieldConfig: { name: 'file', widget: 'file', accept: '.txt' },
+    });
+
+    const dialog = page.getByRole('dialog', { name: 'Select File' });
+
+    // An existing file is never transformed, so one of another type can’t be used
+    await waitForGrid(1);
+    await expect.element(getOption(assets[2].path)).toBeInTheDocument();
+
+    // A dropped file is only checked once inserted and processed, as a transformation can change
+    // its format, so it’s listed and selected anyway
+    const file = await createMockImageFile({ name: 'kite.png' });
+
+    dropFiles([file]);
+    await waitForGrid(2);
+    await dialog.getByRole('button', { name: 'Insert' }).click();
+    await vi.waitFor(() =>
+      expect(onSelect).toHaveBeenCalledWith([
+        { file, folder: globalAssetFolder.current, subfolderPath: '', replace: false },
+      ]),
+    );
+  });
+
+  test('lists a dropped file of another kind in the Select Image dialog', async () => {
+    await renderDialog({ accept: 'image/png' });
+    await waitForGrid(2);
+    dropFiles([new File(['x'], 'notes.txt', { type: 'text/plain' })]);
+    await waitForGrid(3);
+  });
+
+  test('ignores the unsaved assets of an earlier draft state that are read late', async () => {
+    const draft = $state({ originalEntry: undefined, files: /** @type {any} */ ({}) });
+    /** @type {((assets: any[]) => void)[]} */
+    const resolvers = [];
+
+    onTestFinished(() => {
+      vi.mocked(getUnsavedAssets).mockReset();
+    });
+    // Read the draft’s files synchronously like the real function, so their changes are tracked
+    vi.mocked(getUnsavedAssets).mockImplementation(({ draft: _draft }) => {
+      void Object.keys(_draft.files);
+
+      return new Promise((resolve) => {
+        resolvers.push(resolve);
+      });
+    });
+
+    await renderDialog({ draft });
+    await vi.waitFor(() => expect(resolvers).toHaveLength(1));
+    // The draft’s files change, and the reads are answered in reverse order
+    draft.files['blob:a'] = { file: new File(['a'], 'a.png'), folder: globalAssetFolder.current };
+    await vi.waitFor(() => expect(resolvers).toHaveLength(2));
+    resolvers[1]([{ name: 'latest.png' }]);
+    await vi.waitFor(() =>
+      expect(vi.mocked(listAssets).mock.lastCall?.[0].unsavedAssets).toEqual([
+        { name: 'latest.png' },
+      ]),
+    );
+    resolvers[0]([{ name: 'stale.png' }]);
+    await sleep(50);
+
+    expect(vi.mocked(listAssets).mock.lastCall?.[0].unsavedAssets).toEqual([
+      { name: 'latest.png' },
+    ]);
+  });
+
+  test('releases the URLs of dropped files when closed, but not the draft’s', async () => {
+    const createObjectURL = vi.spyOn(URL, 'createObjectURL');
+    const revokeObjectURL = vi.spyOn(URL, 'revokeObjectURL');
+
+    try {
+      // An unsaved file already picked for the entry, whose blob URL is the field value
+      const pending = await createMockImageFile({ name: 'pending.png' });
+      const draftURL = URL.createObjectURL(pending);
+
+      const { onClose } = await renderDialog({
+        draft: {
+          originalEntry: undefined,
+          files: { [draftURL]: { file: pending, folder: globalAssetFolder.current } },
+        },
+      });
+
+      const dialog = page.getByRole('dialog');
+
+      await waitForGrid(3);
+
+      const file = await createMockImageFile({ name: 'new.png', width: 5 });
+
+      dropFiles([file]);
+      await waitForGrid(4);
+
+      const droppedURL =
+        createObjectURL.mock.results[
+          createObjectURL.mock.calls.findIndex(([blob]) => blob === file)
+        ]?.value;
+
+      expect(droppedURL).toMatch(/^blob:/);
+
+      // The tiles are removed along with the dialog, and the draft’s URL has to survive that
+      // @see https://github.com/sveltia/sveltia-cms/issues/1030
+      await dialog.getByRole('button', { name: 'Cancel' }).click();
+      await vi.waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+      await expect.poll(() => revokeObjectURL.mock.calls.flat()).toContain(droppedURL);
+      await sleep(100);
+      expect(revokeObjectURL.mock.calls.flat()).not.toContain(draftURL);
+    } finally {
+      createObjectURL.mockRestore();
+      revokeObjectURL.mockRestore();
+    }
   });
 
   test('asks whether to replace a dropped file that already exists', async () => {
@@ -368,15 +1147,15 @@ describe('SelectAssetsDialog', () => {
     const duplicate = await createMockImageFile({ name: 'a.png', width: 5 });
 
     dropFiles([duplicate]);
-    await expect.poll(() => duplicates.showDialog).toBe(true);
-    duplicates.resolve?.(undefined);
-    await expect.poll(() => duplicates.showDialog).toBe(false);
+    await expect.poll(() => !!duplicatesRequest.current).toBe(true);
+    duplicatesRequest.current?.respond(undefined);
+    await expect.poll(() => !!duplicatesRequest.current).toBe(false);
     await sleep(100);
     expect(document.querySelectorAll('#select-assets-grid [role="option"]')).toHaveLength(3);
 
     dropFiles([duplicate]);
-    await expect.poll(() => duplicates.showDialog).toBe(true);
-    duplicates.resolve?.(true);
+    await expect.poll(() => !!duplicatesRequest.current).toBe(true);
+    duplicatesRequest.current?.respond(true);
     // The new file takes the place of the existing asset in the list
     await expect.poll(() => document.querySelectorAll('.unsaved').length).toBe(1);
     await waitForGrid(3);
@@ -384,7 +1163,72 @@ describe('SelectAssetsDialog', () => {
     await dialog.getByRole('button', { name: 'Insert' }).click();
     await vi.waitFor(() =>
       expect(onSelect).toHaveBeenCalledWith([
-        { file: duplicate, folder: globalAssetFolder.current, replace: true },
+        { file: duplicate, folder: globalAssetFolder.current, subfolderPath: '', replace: true },
+      ]),
+    );
+  });
+
+  test('selects the pending file when the same file is dropped', async () => {
+    // A file already picked for another field whose folder has the same path
+    const pending = await createMockImageFile({ name: 'pending.png' });
+    const pendingFolder = { ...globalAssetFolder.current, collectionName: 'posts' };
+    const draftURL = URL.createObjectURL(pending);
+
+    const { onSelect } = await renderDialog({
+      draft: {
+        originalEntry: undefined,
+        files: { [draftURL]: { file: pending, folder: pendingFolder } },
+      },
+    });
+
+    const dialog = page.getByRole('dialog');
+
+    await waitForGrid(3);
+
+    // The file isn’t listed twice, and the pending one is selected
+    dropFiles([pending, pending]);
+    await expect.element(dialog.getByRole('button', { name: 'Insert' })).toBeEnabled();
+    expect(document.querySelectorAll('#select-assets-grid [role="option"]')).toHaveLength(3);
+    expect(
+      document.querySelectorAll('#select-assets-grid [role="option"][aria-selected="true"]'),
+    ).toHaveLength(1);
+
+    await dialog.getByRole('button', { name: 'Insert' }).click();
+    await vi.waitFor(() =>
+      expect(onSelect).toHaveBeenCalledWith([
+        { file: pending, folder: pendingFolder, subfolderPath: '', replace: false },
+      ]),
+    );
+  });
+
+  test('adds identical files dropped together once', async () => {
+    const { onSelect } = await renderDialog({ multiple: true });
+    const dialog = page.getByRole('dialog');
+
+    await waitForGrid(2);
+
+    const image = await createMockImageFile({ name: 'new.png' });
+    const copy = new File([await image.arrayBuffer()], 'copy.png', { type: image.type });
+    /** @type {typeof import('$lib/services/contents/fields/file/process')} */
+    const actual = await vi.importActual('$lib/services/contents/fields/file/process');
+
+    // The first file is still being added when the copy is checked
+    vi.mocked(convertFileItemToAsset).mockImplementationOnce(async (args) => {
+      await sleep(300);
+
+      return actual.convertFileItemToAsset(args);
+    });
+
+    dropFiles([image, copy]);
+    await waitForGrid(3);
+    await expect.element(dialog.getByRole('button', { name: 'Insert' })).toBeEnabled();
+    await sleep(400);
+    expect(document.querySelectorAll('#select-assets-grid [role="option"]')).toHaveLength(3);
+
+    await dialog.getByRole('button', { name: 'Insert' }).click();
+    await vi.waitFor(() =>
+      expect(onSelect).toHaveBeenCalledWith([
+        { file: image, folder: globalAssetFolder.current, subfolderPath: '', replace: false },
       ]),
     );
   });
@@ -435,6 +1279,29 @@ describe('SelectAssetsDialog', () => {
     }
   });
 
+  test('opens on the cloud storage service marked as the default', async () => {
+    const list = vi.fn().mockResolvedValue([createMockExternalAsset({ fileName: 'cloud.png' })]);
+
+    await renderDialog(
+      {
+        fieldConfig: {
+          name: 'image',
+          widget: 'image',
+          media_libraries: { test_cloud: { default: true } },
+        },
+      },
+      { list },
+    );
+
+    const dialog = page.getByRole('dialog');
+
+    await expect
+      .element(dialog.getByRole('option', { name: 'Test Cloud' }))
+      .toHaveAttribute('aria-selected', 'true');
+    await waitForGrid(1);
+    expect(list).toHaveBeenCalled();
+  });
+
   test('selects the first external service when no folder is available', async () => {
     await renderDialog({
       assetLibraryFolderMap: { global: { folder: globalAssetFolder.current, enabled: false } },
@@ -445,8 +1312,8 @@ describe('SelectAssetsDialog', () => {
       .toHaveAttribute('aria-selected', 'true');
   });
 
-  test('falls back to a stock photo service for pending files without a cloud service', async () => {
-    await renderDialog({
+  test('reports pending files that no location can take, falling back to a stock photo service', async () => {
+    const { props } = await renderDialog({
       assetLibraryFolderMap: { global: { folder: globalAssetFolder.current, enabled: false } },
       enabledCloudServiceEntries: [],
       pendingFiles: [await createMockImageFile({ name: 'pending.png' })],
@@ -455,6 +1322,76 @@ describe('SelectAssetsDialog', () => {
     await expect
       .element(page.getByRole('dialog').getByRole('option', { name: 'Lorem Picsum' }))
       .toHaveAttribute('aria-selected', 'true');
+    await expect.poll(() => getShownToastText('error')).toBe('error Error Upload failed.');
+    expect(props.pendingFiles).toEqual([]);
+    await waitForToastsToHide();
+  });
+
+  test('takes the files dropped on the field to the cloud service once signed in', async () => {
+    const upload = vi.fn(async (/** @type {File[]} */ files) =>
+      files.map((file) => createMockExternalAsset({ fileName: file.name })),
+    );
+
+    // The field renders the dialog closed, and opens it once files are dropped on the field, so
+    // the location offered first, Lorem Picsum, was picked before there were files to upload
+    const { props } = await renderDialog(
+      {
+        open: false,
+        pendingFiles: [],
+        assetLibraryFolderMap: { global: { folder: globalAssetFolder.current, enabled: false } },
+        draft: { originalEntry: undefined, files: {} },
+      },
+      { authType: 'api_key', apiKeyPattern: /^[a-z]+$/, upload },
+    );
+
+    const pending = await createMockImageFile({ name: 'pending.png' });
+
+    props.pendingFiles = [pending];
+    props.open = true;
+
+    const dialog = page.getByRole('dialog');
+
+    await expect
+      .element(dialog.getByRole('option', { name: 'Test Cloud' }))
+      .toHaveAttribute('aria-selected', 'true');
+
+    // Nothing is uploaded without the credentials, which the service asks for first
+    const input = dialog.getByRole('textbox', { name: /Test Cloud/ });
+
+    await expect.element(input).toBeInTheDocument();
+    await expect.element(dialog.getByRole('button', { name: 'Upload' })).toBeDisabled();
+    await sleep(100);
+    expect(upload).not.toHaveBeenCalled();
+    expect(props.pendingFiles).toEqual([pending]);
+
+    await input.fill('secret');
+    await vi.waitFor(() =>
+      expect(upload).toHaveBeenCalledWith([pending], expect.objectContaining({ apiKey: 'secret' })),
+    );
+    expect(props.pendingFiles).toEqual([]);
+    await expect.element(dialog.getByRole('button', { name: 'Upload' })).toBeEnabled();
+  });
+
+  test('leaves the pending files out once another location is picked', async () => {
+    const pending = await createMockImageFile({ name: 'pending.png' });
+
+    const { props } = await renderDialog(
+      {
+        pendingFiles: [pending],
+        assetLibraryFolderMap: { global: { folder: globalAssetFolder.current, enabled: false } },
+      },
+      { authType: 'api_key', apiKeyPattern: /^[a-z]+$/, upload: vi.fn() },
+    );
+
+    const dialog = page.getByRole('dialog');
+
+    await expect.element(dialog.getByRole('textbox', { name: /Test Cloud/ })).toBeInTheDocument();
+    expect(props.pendingFiles).toEqual([pending]);
+
+    await dialog.getByRole('option', { name: 'Lorem Picsum' }).click();
+    expect(props.pendingFiles).toEqual([]);
+    // They were meant for the cloud service, so no failure is reported
+    expect(getShownToastText('error')).toBeUndefined();
   });
 
   test('opens the Cloudinary library, and closes once assets are picked', async () => {
@@ -479,7 +1416,6 @@ describe('SelectAssetsDialog', () => {
 
       const dialog = page.getByRole('dialog');
 
-      await sleep(150);
       await dialog.getByRole('option', { name: 'Cloudinary' }).click();
       expect(cloudinaryDialogOpen.current).toBe(true);
 

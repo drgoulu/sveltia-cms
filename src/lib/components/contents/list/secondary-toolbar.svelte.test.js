@@ -1,11 +1,13 @@
+import { flushSync } from 'svelte';
 import { beforeAll, beforeEach, describe, expect, test } from 'vitest';
 import { page } from 'vitest/browser';
 import { render } from 'vitest-browser-svelte';
 
 import { getCollection, selectedCollection } from '$lib/services/contents/collection';
-import { setReorderMode } from '$lib/services/contents/collection/view';
+import { setBulkEditMode, setReorderMode } from '$lib/services/contents/collection/view';
 import { currentView } from '$lib/services/contents/collection/view/settings';
 import { env } from '$lib/services/user/env.svelte';
+import { allUnpublishedEntries } from '$lib/services/workflow';
 import { forkedRepository } from '$lib/services/workflow/open-authoring';
 import { createMockEntry, initTestConfig, setEntries } from '$lib/test/config';
 
@@ -29,6 +31,17 @@ describe('SecondaryToolbar', () => {
           view_groups: [{ label: 'Draft', field: 'draft' }],
         },
         {
+          name: 'notes',
+          folder: 'content/notes',
+          fields: [{ name: 'title', widget: 'string' }],
+          table_columns: ['title'],
+        },
+        {
+          name: 'pages',
+          folder: 'content/pages',
+          fields: [{ name: 'title', widget: 'string' }],
+        },
+        {
           name: 'settings',
           files: [{ name: 'general', file: 'data/general.yml', fields: [{ name: 'x' }] }],
         },
@@ -42,6 +55,7 @@ describe('SecondaryToolbar', () => {
     env.isLargeScreen = true;
     forkedRepository.current = undefined;
     setReorderMode(false);
+    setBulkEditMode(false);
     setEntries([
       createMockEntry({ slug: 'a', content: { _default: { title: 'A', draft: true } } }),
       createMockEntry({ slug: 'b', content: { _default: { title: 'B', draft: false } } }),
@@ -62,11 +76,50 @@ describe('SecondaryToolbar', () => {
 
     const media = toolbar.getByRole('button', { name: 'Show Assets' });
 
-    // `aria-expanded` is only set once the pane is shown
+    // `aria-controls` is only set once the pane, which it points to, is shown
     await expect.element(media).toHaveAttribute('aria-pressed', 'false');
+    await expect.element(media).toHaveAttribute('aria-expanded', 'false');
+    await expect.element(media).not.toHaveAttribute('aria-controls');
     await media.click();
     await expect.poll(() => currentView.current.showMedia).toBe(true);
-    await expect.element(toolbar.getByRole('button', { name: 'Hide Assets' })).toBeVisible();
+
+    const hide = toolbar.getByRole('button', { name: 'Hide Assets' });
+
+    await expect.element(hide).toHaveAttribute('aria-expanded', 'true');
+    await expect.element(hide).toHaveAttribute('aria-controls', 'collection-assets');
+  });
+
+  test('keeps the controls enabled while a filter hides the drafts', async () => {
+    setEntries([
+      createMockEntry({ slug: 'a', content: { _default: { title: 'A', draft: false } } }),
+    ]);
+    allUnpublishedEntries.current = [
+      /** @type {any} */ ({
+        ...createMockEntry({ slug: 'new', content: { _default: { title: 'New', draft: false } } }),
+        workflow: {
+          status: 'draft',
+          collectionName: 'posts',
+          pullRequest: { number: 1, branch: 'cms/posts/new' },
+        },
+      }),
+    ];
+    // Neither entry is a draft, so the filter hides both of them. The view is set once the
+    // collection’s own has been restored
+    flushSync();
+    currentView.current = { type: 'list', filters: [{ field: 'draft', pattern: true }] };
+
+    try {
+      await render(SecondaryToolbar, {});
+
+      const toolbar = page.getByRole('toolbar', { name: 'Entry List' });
+
+      await expect.element(toolbar.getByRole('checkbox', { name: 'Select All' })).toBeDisabled();
+      // The never-published draft counts as well, so the filter can still be reset
+      await expect.element(toolbar.getByRole('button', { name: 'Filter' })).toBeEnabled();
+      await expect.element(toolbar.getByRole('button', { name: 'Sort' })).toBeEnabled();
+    } finally {
+      allUnpublishedEntries.current = [];
+    }
   });
 
   test('leaves out the selector on a small screen', async () => {
@@ -93,5 +146,69 @@ describe('SecondaryToolbar', () => {
     await expect.element(page.getByRole('toolbar')).toBeVisible();
     setReorderMode(true);
     await expect.poll(() => reorder.container.querySelector('[role="toolbar"]')).toBeNull();
+  });
+
+  test('is hidden while bulk editing', async () => {
+    const { container } = await render(SecondaryToolbar, {});
+
+    await expect.element(page.getByRole('toolbar')).toBeVisible();
+    setBulkEditMode(true);
+    await expect.poll(() => container.querySelector('[role="toolbar"]')).toBeNull();
+    setBulkEditMode(false);
+    await expect.element(page.getByRole('toolbar')).toBeVisible();
+  });
+
+  test('offers the table view only with columns and the grid view only with thumbnails', async () => {
+    /**
+     * Get the names of the view buttons.
+     * @returns {(string | null)[]} Names.
+     */
+    const getViewNames = () =>
+      page
+        .getByRole('radiogroup', { name: 'Switch View' })
+        .getByRole('radio')
+        .elements()
+        .map((el) => el.getAttribute('aria-label'));
+
+    /**
+     * Select a collection with an entry, and render the toolbar for it.
+     * @param {string} name Collection name.
+     * @returns {Promise<any>} Rendered component.
+     */
+    const renderFor = async (name) => {
+      setEntries([
+        createMockEntry({
+          slug: 'a',
+          folder: `content/${name}`,
+          content: { _default: { title: 'A' } },
+        }),
+      ]);
+      selectedCollection.current = getCollection(name);
+      flushSync();
+      currentView.current = {};
+
+      return render(SecondaryToolbar, {});
+    };
+
+    // The posts have thumbnails but no columns: the list view is the default
+    const posts = await renderFor('posts');
+
+    await expect.poll(getViewNames).toEqual(['List View', 'Grid View']);
+    await expect.element(page.getByRole('radio', { name: 'List View' })).toBeChecked();
+    await posts.unmount();
+
+    // The notes have columns but no thumbnails: the table view is the default
+    const notes = await renderFor('notes');
+
+    await expect.poll(getViewNames).toEqual(['Table View', 'List View']);
+    await expect.element(page.getByRole('radio', { name: 'Table View' })).toBeChecked();
+    await notes.unmount();
+
+    // The pages have neither, so there is no view to switch to
+    const { container } = await renderFor('pages');
+
+    await expect.element(page.getByRole('toolbar')).toBeVisible();
+    expect(page.getByRole('radiogroup', { name: 'Switch View' }).elements()).toHaveLength(0);
+    expect(container.querySelector('.wrapper')).not.toBeNull();
   });
 });

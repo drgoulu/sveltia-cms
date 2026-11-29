@@ -2,7 +2,7 @@
   @component
   Implement the preview for a Map field.
   @see https://decapcms.org/docs/widgets/#Map
-  @see https://sveltiacms.app/en/docs/fields/map
+  @see https://sveltiacms.app/docs/fields/map
 -->
 <script>
   /**
@@ -17,11 +17,7 @@
    */
 
   /** @type {FieldPreviewProps & Props} */
-  let {
-    /* eslint-disable prefer-const */
-    currentValue,
-    /* eslint-enable prefer-const */
-  } = $props();
+  let { currentValue } = $props();
 </script>
 
 {#if currentValue}

@@ -1,5 +1,7 @@
 import { _, locale as appLocale } from '@sveltia/i18n';
 
+import { COMPATIBILITY_URL } from '$lib/services/api/compatibility';
+import { DOCS_BASE_URL } from '$lib/services/app';
 import { getListFormatter } from '$lib/services/contents/i18n';
 import { getRegex } from '$lib/services/utils/regex';
 import { makeLink } from '$lib/services/utils/string';
@@ -12,11 +14,17 @@ import { makeLink } from '$lib/services/utils/string';
  * } from '$lib/types/private';
  */
 
-const INVALID_FIELD_NAME_DOC_URL =
-  'https://sveltiacms.app/en/docs/troubleshooting#using-proper-naming-conventions';
+// eslint-disable-next-line @stylistic/max-len
+const INVALID_FIELD_NAME_DOC_URL = `${DOCS_BASE_URL}/troubleshooting#using-proper-naming-conventions`;
 
-const COMPATIBILITY_DOC_URL =
-  'https://sveltiacms.app/en/docs/migration/netlify-decap-cms#features-not-to-be-implemented';
+/**
+ * Links filled into the extra messages that can be appended to a message.
+ * @type {Record<string, string>}
+ */
+const EXTRA_MESSAGE_LINKS = {
+  compatibility_link: COMPATIBILITY_URL,
+  migration_link: `${DOCS_BASE_URL}/migration/earlier-versions`,
+};
 
 /**
  * Add an error or warning message to the error collector with context information.
@@ -82,17 +90,18 @@ export const addMessage = ({
     message = makeLink(message, INVALID_FIELD_NAME_DOC_URL);
   }
 
+  // The link is written as a Markdown autolink, so the bidi isolate around the interpolated value
+  // isn’t taken as part of the URL when the message is rendered
   const extraMessage = extraStrKey
-    ? _(`config.${extraStrKey}`, {
-        values: { link: extraStrKey === 'compatibility_link' ? COMPATIBILITY_DOC_URL : undefined },
-      })
+    ? _(`config.${extraStrKey}`, { values: { link: `<${EXTRA_MESSAGE_LINKS[extraStrKey]}>` } })
     : '';
 
   collector.add(`${locatorStr}${message}${extraMessage ? ` ${extraMessage}` : ''}`);
 };
 
 /**
- * Check for unsupported deprecated options in a configuration and add messages if found.
+ * Check for unsupported options, including the ones removed in Sveltia CMS 5.0, in a
+ * configuration and add messages if found.
  * @param {object} args Arguments.
  * @param {UnsupportedOption[]} args.UNSUPPORTED_OPTIONS Array of unsupported option mappings.
  * @param {Record<string, any>} args.config Configuration to check. Usually a field config.
@@ -101,16 +110,17 @@ export const addMessage = ({
  */
 export const checkUnsupportedOptions = ({ UNSUPPORTED_OPTIONS, config, context, collectors }) => {
   UNSUPPORTED_OPTIONS.forEach(
-    ({ type = 'error', prop, newProp, value, strKey = 'unsupported_deprecated_option' }) => {
-      if (prop in config && (value === undefined || config[prop] === value)) {
-        addMessage({
-          type,
-          strKey,
-          values: { prop, newProp },
-          extraStrKey: 'compatibility_link',
-          context,
-          collectors,
-        });
+    ({
+      type = 'error',
+      prop,
+      newProp,
+      value,
+      strKey = 'unsupported_deprecated_option',
+      extraStrKey = 'compatibility_link',
+    }) => {
+      // An option set to `undefined`, which only the JS API can do, is as good as none
+      if (config[prop] !== undefined && (value === undefined || config[prop] === value)) {
+        addMessage({ type, strKey, values: { prop, newProp }, extraStrKey, context, collectors });
       }
     },
   );
@@ -122,14 +132,16 @@ export const checkUnsupportedOptions = ({ UNSUPPORTED_OPTIONS, config, context, 
  * asterisks are used for wildcard matching for relation fields, colons are used for editor
  * component identification, and angle brackets are used for variable type placeholders.
  */
-export const VALID_NAME_REGEX = /^[^\s.*:<>]+$/;
+const VALID_NAME_REGEX = /^[^\s.*:<>]+$/;
 
 /**
- * Checks if the given name is valid.
+ * Checks if the given name is valid. `__proto__` is also invalid: a value can’t be stored under
+ * that key in a plain object, which is how entry content and many lookups keyed by name are held,
+ * so a field with the name would silently lose its value.
  * @param {string} name Name to check.
  * @returns {boolean} `true` if the name is valid, `false` otherwise.
  */
-export const isValidName = (name) => VALID_NAME_REGEX.test(name);
+export const isValidName = (name) => VALID_NAME_REGEX.test(name) && name !== '__proto__';
 
 /**
  * Check if the given collection name, collection file name, field name or variable type name is
@@ -177,14 +189,17 @@ export const checkName = ({
     return false;
   }
 
-  // Check for duplicates, the second occurrence will be caught here
-  if (nameCounts[name] === 1) {
+  // Check for duplicates, the second occurrence will be caught here. A name like `constructor`
+  // mustn’t pick up the `Object.prototype` member of the same name
+  const count = Object.hasOwn(nameCounts, name) ? nameCounts[name] : 0;
+
+  if (count === 1) {
     addMessage({ strKey: `duplicate_${strKeyBase}`, context, values: { name }, collectors });
 
     return false;
   }
 
-  nameCounts[name] = (nameCounts[name] ?? 0) + 1;
+  nameCounts[name] = count + 1;
 
   return true;
 };

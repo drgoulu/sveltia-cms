@@ -2,7 +2,7 @@
   @component
   Implement the preview for a List field without subfield(s).
   @see https://decapcms.org/docs/widgets/#List
-  @see https://sveltiacms.app/en/docs/fields/list
+  @see https://sveltiacms.app/docs/fields/list
 -->
 <script>
   import { getCanonicalLocale, getDirection } from '$lib/services/contents/i18n';
@@ -19,12 +19,7 @@
    */
 
   /** @type {FieldPreviewProps & Props} */
-  let {
-    /* eslint-disable prefer-const */
-    locale,
-    currentValue,
-    /* eslint-enable prefer-const */
-  } = $props();
+  let { locale, currentValue } = $props();
 </script>
 
 {#if Array.isArray(currentValue) && currentValue.length}

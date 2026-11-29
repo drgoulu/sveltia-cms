@@ -22,7 +22,7 @@ describe('CreateEntryButton', () => {
           folder: 'content/docs',
           nested: { depth: 3 },
           index_file: { name: '_index', label: 'Section Home', icon: 'home' },
-          meta: { path: { widget: 'string', label: 'Path' } },
+          meta: { path: {} },
           fields: [{ name: 'title', widget: 'string' }],
         },
       ],
@@ -46,6 +46,8 @@ describe('CreateEntryButton', () => {
     await button.click();
     await expect.poll(() => window.location.hash).toBe('#/collections/posts/new');
     expect(window.history.state?.index).toBe(false);
+    // Without options, no popup opens to take the focus and make the editor inert
+    expect(document.querySelector('dialog[open]')).toBeNull();
   });
 
   test('starts the entry in the folder being browsed', async () => {
@@ -58,7 +60,7 @@ describe('CreateEntryButton', () => {
     await expect.poll(() => window.location.hash).toBe('#/collections/docs/new?path=guides');
   });
 
-  test('offers to create the index file of a nested collection', async () => {
+  test('offers to create the index file of a collection with nested entries', async () => {
     selectedCollection.current = getCollection('docs');
 
     await render(CreateEntryButton, { collectionName: 'docs', label: 'New' });

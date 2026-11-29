@@ -90,6 +90,46 @@ describe('EntryReorderList', () => {
     await expect.poll(getTitles).toEqual(['B', 'A', 'C']);
   });
 
+  test('keeps the focus on the moved entry, moving it to the other button at either end', async () => {
+    await render(EntryReorderList, {
+      collection: /** @type {any} */ (getCollection('posts')),
+      viewType: 'list',
+    });
+
+    await expect.poll(getTitles).toEqual(['A', 'B', 'C']);
+
+    const rows = page.getByRole('row');
+
+    await rows.nth(1).getByRole('button', { name: 'Move Up' }).click();
+    await expect.poll(getTitles).toEqual(['B', 'A', 'C']);
+    // The Move Up button is disabled at the top, so the focus goes to Move Down rather than being
+    // lost
+    await expect.element(rows.nth(0).getByRole('button', { name: 'Move Down' })).toHaveFocus();
+
+    await rows.nth(0).getByRole('button', { name: 'Move Down' }).click();
+    await expect.poll(getTitles).toEqual(['A', 'B', 'C']);
+    await expect.element(rows.nth(1).getByRole('button', { name: 'Move Down' })).toHaveFocus();
+
+    await rows.nth(1).getByRole('button', { name: 'Move Down' }).click();
+    await expect.poll(getTitles).toEqual(['A', 'C', 'B']);
+    await expect.element(rows.nth(2).getByRole('button', { name: 'Move Up' })).toHaveFocus();
+  });
+
+  test('publishes the entries themselves rather than reactive proxies of them', async () => {
+    await render(EntryReorderList, {
+      collection: /** @type {any} */ (getCollection('posts')),
+      viewType: 'list',
+    });
+
+    await expect.poll(getTitles).toEqual(['A', 'B', 'C']);
+    await page.getByRole('row').nth(0).getByRole('button', { name: 'Move Down' }).click();
+    await expect.poll(getTitles).toEqual(['B', 'A', 'C']);
+
+    // The saved entries end up in the entry store, where the content editor clones them, and a
+    // proxy can’t be cloned
+    expect(() => structuredClone(reorderedEntries.current)).not.toThrow();
+  });
+
   /**
    * Drag a row over another, then drop or cancel.
    * @param {Element} source Row being dragged.
@@ -135,6 +175,7 @@ describe('EntryReorderList', () => {
     drag(rows[0], rows[2]);
     await expect.poll(getTitles).toEqual(['B', 'C', 'A']);
     expect(reorderDirty.current).toBe(true);
+    expect(() => structuredClone(reorderedEntries.current)).not.toThrow();
   });
 
   test('puts the entries back when the drag is cancelled or dropped elsewhere', async () => {
@@ -195,6 +236,13 @@ describe('EntryReorderList', () => {
     source.dispatchEvent(new DragEvent('dragend', { bubbles: true }));
     await expect.poll(getTitles).toEqual(['B', 'A', 'C']);
     expect(reorderDirty.current).toBe(true);
+    // The rows are numbered in their new order
+    expect(
+      page
+        .getByRole('row')
+        .elements()
+        .map((el) => el.getAttribute('aria-rowindex')),
+    ).toEqual(['1', '2', '3']);
   });
 
   test('keeps listing an entry that has gone from the collection', async () => {
@@ -207,14 +255,14 @@ describe('EntryReorderList', () => {
 
     const rows = page.getByRole('row');
 
-    await expect.element(rows.nth(2)).toHaveAttribute('aria-rowindex', '2');
+    await expect.element(rows.nth(2)).toHaveAttribute('aria-rowindex', '3');
     // The list is snapshotted when entering reorder mode, so a background update doesn’t change it
     setEntries([
       createMockEntry({ slug: 'a', content: { _default: { title: 'A', order: 1 } } }),
       createMockEntry({ slug: 'b', content: { _default: { title: 'B', order: 2 } } }),
     ]);
-    await expect.element(rows.nth(2)).toHaveAttribute('aria-rowindex', '-1');
-    expect(getTitles()).toEqual(['A', 'B', 'C']);
+    await expect.poll(getTitles).toEqual(['A', 'B', 'C']);
+    await expect.element(rows.nth(2)).toHaveAttribute('aria-rowindex', '3');
   });
 
   test('lists the entries group by group', async () => {

@@ -76,9 +76,56 @@ describe('parseSelectFieldConfig', () => {
   test('accepts a default among the options', () => {
     check({ options: ['a', 'b'], default: 'b' });
     check({ options: [{ label: 'A', value: 'a' }], default: 'a' });
-    check({ options: ['a', 'b'], default: ['a', 'b'] });
+    check({ options: ['a', 'b'], default: ['a', 'b'], multiple: true });
     check({ options: [1, null], default: null });
     expectMessages([]);
+  });
+
+  test('treats an empty default as no default unless null is an option', () => {
+    check({ options: ['a', 'b'], default: null });
+    check({ options: ['a', 'b'], default: null, multiple: true });
+    expectMessages([]);
+  });
+
+  test('accepts a default given as an option object, as documented by Decap CMS', () => {
+    check({ options: [{ label: 'A', value: 'a' }], default: { label: 'A', value: 'a' } });
+    check({
+      options: [
+        { label: 'A', value: 'a' },
+        { label: 'B', value: 'b' },
+      ],
+      default: [{ label: 'A', value: 'a' }, 'b'],
+      multiple: true,
+    });
+    expectMessages([]);
+  });
+
+  test('reports a default option object whose value is not among the options', () => {
+    check({ options: ['a', 'b'], default: { label: 'C', value: 'c' } });
+    check({ options: [1, 2], default: [{ label: 'One', value: '1' }], multiple: true });
+    expectMessages([
+      { strKey: 'select_field_invalid_default', values: { value: 'c' } },
+      { strKey: 'select_field_invalid_default', values: { value: '1' } },
+    ]);
+  });
+
+  test('reports a default whose shape does not match the multiple option', () => {
+    check({ options: ['a', 'b'], default: ['a'] });
+    check({ options: ['a', 'b'], default: ['a'], multiple: false });
+    check({ options: ['a', 'b'], default: 'a', multiple: true });
+    expectMessages([
+      { strKey: 'invalid_default_single' },
+      { strKey: 'invalid_default_single' },
+      { strKey: 'invalid_default_multiple' },
+    ]);
+  });
+
+  test('checks the values of a mismatched default all the same', () => {
+    check({ options: ['a', 'b'], default: ['c'] });
+    expectMessages([
+      { strKey: 'invalid_default_single' },
+      { strKey: 'select_field_invalid_default', values: { value: 'c' } },
+    ]);
   });
 
   test('reports a default that is not among the options', () => {
@@ -87,7 +134,7 @@ describe('parseSelectFieldConfig', () => {
   });
 
   test('reports each default value that is not among the options', () => {
-    check({ options: ['a', 'b'], default: ['a', 'c', 1] });
+    check({ options: ['a', 'b'], default: ['a', 'c', 1], multiple: true });
     expectMessages([
       { strKey: 'select_field_invalid_default', values: { value: 'c' } },
       { strKey: 'select_field_invalid_default', values: { value: '1' } },

@@ -2,19 +2,16 @@ import { beforeEach, describe, expect, test, vi } from 'vitest';
 import { page } from 'vitest/browser';
 import { render } from 'vitest-browser-svelte';
 
-import { announcedPageStatus } from '$lib/services/app/navigation';
+import { announcedPageStatus, mainAreaTitle } from '$lib/services/app/navigation';
 import { backendName } from '$lib/services/backends';
 import { selectedCollection } from '$lib/services/contents/collection';
-import {
-  contentUpdatesToast,
-  UPDATE_TOAST_DEFAULT_STATE,
-} from '$lib/services/contents/collection/data';
 import { entryListSettings } from '$lib/services/contents/collection/view/settings';
+import { backupToastState, showBackupToastIfNeeded } from '$lib/services/contents/draft/backup';
 import { showContentOverlay } from '$lib/services/contents/editor';
 import { entryEditorSettings } from '$lib/services/contents/editor/settings';
 import { searchMode, searchTerms } from '$lib/services/search';
 import { env } from '$lib/services/user/env.svelte';
-import { unpublishedEntries, unpublishedEntriesLoaded } from '$lib/services/workflow';
+import { allUnpublishedEntries, unpublishedEntriesLoaded } from '$lib/services/workflow';
 import { createMockEntry, initTestConfig, setEntries } from '$lib/test/config';
 import { waitForToastsToHide } from '$lib/test/toast';
 
@@ -29,9 +26,12 @@ vi.mock('$lib/services/contents/draft/backup', async () => {
 
   return {
     restoreDialogState: createDeepState({ show: false }),
+    cancelRestoreCheck: vi.fn(),
     backupToastState: createDeepState({ saved: false, restored: false, deleted: false }),
+    cancelBackup: vi.fn(),
     deleteBackup: vi.fn(),
     getBackup: vi.fn(),
+    getBackupSlug: vi.fn(() => ''),
     saveBackup: vi.fn(),
     restoreBackup: vi.fn(),
     restoreBackupIfNeeded: vi.fn(),
@@ -66,7 +66,6 @@ describe('ContentsPage', () => {
     entryEditorSettings.current = { showPreview: true, showSecondPane: true };
     selectedCollection.current = undefined;
     showContentOverlay.current = false;
-    contentUpdatesToast.current = { ...UPDATE_TOAST_DEFAULT_STATE };
     backendName.current = undefined;
   });
 
@@ -79,7 +78,10 @@ describe('ContentsPage', () => {
 
     await expect.element(library.getByRole('tree', { name: 'Collection List' })).toBeVisible();
 
-    const area = library.getByRole('group', { name: '“\u2068Posts\u2069” Collection' });
+    const area = library.getByRole('main', { name: '\u2068Posts\u2069 Collection' });
+
+    // The landmark name doubles as the document title, so it carries no quotes
+    expect(mainAreaTitle.current).toBe('\u2068Posts\u2069 Collection');
 
     await expect
       .poll(() => area.getByRole('grid', { name: 'Entries' }).getByRole('row').elements().length)
@@ -92,9 +94,76 @@ describe('ContentsPage', () => {
     // Following the URL to a file collection
     window.location.hash = '#/collections/pages';
     await expect
-      .element(page.getByRole('group', { name: '“\u2068Pages\u2069” Collection' }))
+      .element(page.getByRole('main', { name: '\u2068Pages\u2069 Collection' }))
       .toBeInTheDocument();
     expect(selectedCollection.current?.name).toBe('pages');
+  });
+
+  test('shows the entry list toolbar for a collection holding only drafts', async () => {
+    setEntries([]);
+    allUnpublishedEntries.current = [
+      /** @type {any} */ ({
+        ...createMockEntry({ slug: 'draft', content: { _default: { title: 'Draft' } } }),
+        workflow: {
+          status: 'draft',
+          collectionName: 'posts',
+          pullRequest: { number: 1, branch: 'cms/posts/draft' },
+        },
+      }),
+    ];
+    window.location.hash = '#/collections/posts';
+
+    try {
+      await render(ContentsPage);
+
+      const area = page.getByRole('main', { name: '\u2068Posts\u2069 Collection' });
+
+      await expect.element(area.getByRole('row', { name: 'Draft' })).toBeVisible();
+      await expect.element(area.getByRole('toolbar', { name: 'Entry List' })).toBeInTheDocument();
+    } finally {
+      allUnpublishedEntries.current = [];
+    }
+  });
+
+  test('keeps the entry list toolbar while a filter hides every draft', async () => {
+    await initTestConfig({
+      collections: [
+        {
+          name: 'posts',
+          label: 'Posts',
+          folder: 'content/posts',
+          fields,
+          view_filters: [{ label: 'Hello', field: 'title', pattern: 'Hello' }],
+        },
+      ],
+    });
+    setEntries([]);
+    allUnpublishedEntries.current = [
+      /** @type {any} */ ({
+        ...createMockEntry({ slug: 'draft', content: { _default: { title: 'Draft' } } }),
+        workflow: {
+          status: 'draft',
+          collectionName: 'posts',
+          pullRequest: { number: 1, branch: 'cms/posts/draft' },
+        },
+      }),
+    ];
+    entryListSettings.current = {
+      posts: { type: 'list', filters: [{ field: 'title', pattern: 'Hello' }] },
+    };
+    window.location.hash = '#/collections/posts';
+
+    try {
+      await render(ContentsPage);
+
+      const area = page.getByRole('main', { name: '\u2068Posts\u2069 Collection' });
+
+      // The toolbar holding the filter stays, so the filter can be reset
+      await expect.element(area.getByRole('toolbar', { name: 'Entry List' })).toBeInTheDocument();
+      expect(area.getByRole('row', { name: 'Draft' }).elements()).toHaveLength(0);
+    } finally {
+      allUnpublishedEntries.current = [];
+    }
   });
 
   test('redirects the index to the first collection on a large screen', async () => {
@@ -133,6 +202,31 @@ describe('ContentsPage', () => {
     await expect.poll(() => showContentOverlay.current).toBe(false);
   });
 
+  test('tells the user about the draft backup once the editor is closed', async () => {
+    vi.mocked(showBackupToastIfNeeded).mockImplementationOnce(async () => {
+      backupToastState.current.saved = true;
+    });
+    window.location.hash = '#/collections/posts/entries/hello';
+
+    await render(ContentsPage);
+
+    const editor = page.getByRole('group', { name: 'Content Editor' });
+
+    await expect.element(editor.getByRole('textbox', { name: 'title' })).toHaveValue('Hello');
+    // Nothing to tell while the entry is open
+    expect(showBackupToastIfNeeded).not.toHaveBeenCalled();
+
+    await editor.getByRole('button', { name: 'Cancel Editing' }).click();
+    await expect.poll(() => showContentOverlay.current).toBe(false);
+    expect(showBackupToastIfNeeded).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ collectionName: 'posts' }),
+    );
+    // The toast outlives the overlay
+    await expect.element(page.getByRole('status')).toMatchTextContent('Draft backup saved.');
+    await waitForToastsToHide();
+    expect(backupToastState.current.saved).toBe(false);
+  });
+
   test('waits for the drafts before opening a deep link with Editorial Workflow', async () => {
     await initTestConfig({
       backend: { name: 'github', repo: 'me/site' },
@@ -141,7 +235,7 @@ describe('ContentsPage', () => {
     });
     setEntries([createMockEntry({ slug: 'hello', content: { _default: { title: 'Hello' } } })]);
     backendName.current = 'github';
-    unpublishedEntries.current = [];
+    allUnpublishedEntries.current = [];
     unpublishedEntriesLoaded.current = false;
     window.location.hash = '#/collections/posts/entries/hello';
 
@@ -200,50 +294,4 @@ describe('ContentsPage', () => {
       .element(page.getByRole('grid', { name: 'Entries' }).getByRole('row', { name: /Hello/ }))
       .toBeInTheDocument();
   });
-
-  test('reports the content updates', async () => {
-    window.location.hash = '#/collections/posts';
-
-    await render(ContentsPage);
-
-    contentUpdatesToast.current = {
-      ...UPDATE_TOAST_DEFAULT_STATE,
-      count: 2,
-      saved: true,
-      published: true,
-    };
-    await expect
-      .element(page.getByRole('alert'))
-      .toHaveTextContent('check_circle 2 entries saved and published.');
-    // The toast goes away on its own, resetting the state
-    await waitForToastsToHide();
-    expect(contentUpdatesToast.current.saved).toBe(false);
-
-    contentUpdatesToast.current = {
-      ...UPDATE_TOAST_DEFAULT_STATE,
-      count: 1,
-      deleted: true,
-      deletionPending: true,
-    };
-    await expect
-      .element(page.getByRole('alert'))
-      .toHaveTextContent('check_circle Entry marked for deletion.');
-    await waitForToastsToHide();
-
-    contentUpdatesToast.current = { ...UPDATE_TOAST_DEFAULT_STATE, count: 1, discarded: true };
-    await expect
-      .element(page.getByRole('alert'))
-      .toHaveTextContent('check_circle Changes discarded.');
-    await waitForToastsToHide();
-
-    contentUpdatesToast.current = {
-      ...UPDATE_TOAST_DEFAULT_STATE,
-      count: 1,
-      deletionCancelled: true,
-    };
-    await expect
-      .element(page.getByRole('alert'))
-      .toHaveTextContent('check_circle Deletion cancelled.');
-    await waitForToastsToHide();
-  }, 40000);
 });

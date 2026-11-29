@@ -2,7 +2,7 @@
   @component
   Implement the preview for a UUID field.
   @see https://staticjscms.netlify.app/docs/widget-uuid
-  @see https://sveltiacms.app/en/docs/fields/uuid
+  @see https://sveltiacms.app/docs/fields/uuid
 -->
 <script>
   /**
@@ -17,11 +17,7 @@
    */
 
   /** @type {FieldPreviewProps & Props} */
-  let {
-    /* eslint-disable prefer-const */
-    currentValue,
-    /* eslint-enable prefer-const */
-  } = $props();
+  let { currentValue } = $props();
 </script>
 
 {#if typeof currentValue === 'string' && currentValue.trim()}

@@ -1,8 +1,14 @@
 import { _, locale as appLocale } from '@sveltia/i18n';
 import { isObject } from '@sveltia/utils/object';
 
+import {
+  isReportedRemovedOption,
+  REMOVED_I18N_STRUCTURE,
+} from '$lib/services/config/parser/removed';
 import { addMessage } from '$lib/services/config/parser/utils/validator';
+import { decodeSegment, resolvePointer } from '$lib/services/config/schema/pointer';
 import { getListFormatter } from '$lib/services/contents/i18n';
+import { isNumeric } from '$lib/services/utils/number';
 
 /**
  * @import {
@@ -17,16 +23,6 @@ import { getListFormatter } from '$lib/services/contents/i18n';
  * Value types the schema uses, each with a localized name in `config.error.schema_value_type`.
  */
 const VALUE_TYPES = ['string', 'number', 'integer', 'boolean', 'array', 'object', 'null'];
-/**
- * Pattern matching a JSON pointer segment that indexes an array.
- */
-const INDEX_REGEX = /^\d+$/;
-/**
- * Decode the escape sequences of a JSON pointer segment.
- * @param {string} segment Segment to decode.
- * @returns {string} Decoded segment.
- */
-const decodeSegment = (segment) => segment.replaceAll('~1', '/').replaceAll('~0', '~');
 
 /**
  * Format the given items as a localized list of alternatives.
@@ -59,7 +55,7 @@ const formatType = (type) => _(`config.error.schema_value_type.${type}`);
  */
 const formatOption = (segments) =>
   segments.reduce((path, segment) => {
-    if (INDEX_REGEX.test(segment)) {
+    if (isNumeric(segment)) {
       return `${path}[${segment}]`;
     }
 
@@ -106,7 +102,7 @@ export const locateError = (config, instancePath) => {
   while (index < segments.length && structural) {
     const key = segments[index];
     const next = segments[index + 1];
-    const item = next !== undefined && INDEX_REGEX.test(next) ? node?.[key]?.[next] : undefined;
+    const item = next !== undefined && isNumeric(next) ? node?.[key]?.[next] : undefined;
 
     if (isObject(item) && node === config && (key === 'collections' || key === 'singletons')) {
       // A singleton is a file that doesn’t belong to a collection
@@ -182,6 +178,9 @@ const describeError = ({ keyword, params }, option) => {
  * written for another CMS, or for a newer version of Sveltia CMS, carries options that are simply
  * ignored. It’s reported on its own, before the rest, so that it survives the grouping below: the
  * object holding it may well have another, unrelated problem deeper inside.
+ *
+ * An option or i18n structure removed in Sveltia CMS 5.0 is left out where the configuration
+ * parser reports it with an error of its own that names the replacement.
  * @param {object} args Arguments.
  * @param {CmsConfig} args.config Raw CMS configuration.
  * @param {SchemaValidationError[]} args.errors Validation errors.
@@ -189,7 +188,11 @@ const describeError = ({ keyword, params }, option) => {
  */
 export const reportSchemaErrors = ({ config, errors, collectors }) => {
   errors
-    .filter(({ keyword }) => keyword === 'additionalProperties')
+    .filter(
+      ({ keyword, instancePath, params }) =>
+        keyword === 'additionalProperties' &&
+        !isReportedRemovedOption(params.additionalProperty, instancePath),
+    )
     .forEach(({ instancePath, params }) => {
       const { context, option } = locateError(config, instancePath);
 
@@ -213,6 +216,11 @@ export const reportSchemaErrors = ({ config, errors, collectors }) => {
   const innermost = paths.filter((path) => !paths.some((other) => other.startsWith(`${path}/`)));
 
   innermost.forEach((path) => {
+    // Still counted above, so the object holding the removed structure isn’t reported instead
+    if (path.endsWith('/structure') && resolvePointer(config, path) === REMOVED_I18N_STRUCTURE) {
+      return;
+    }
+
     const group = relevant.filter(({ instancePath }) => instancePath === path);
     const { context, option } = locateError(config, path);
     const hasAlternatives = group.some(({ keyword }) => keyword === 'anyOf');

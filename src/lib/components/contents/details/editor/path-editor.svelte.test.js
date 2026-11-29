@@ -1,9 +1,8 @@
-import { sleep } from '@sveltia/utils/misc';
 import { beforeAll, beforeEach, describe, expect, test } from 'vitest';
 import { page } from 'vitest/browser';
 
 import { getCollection } from '$lib/services/contents/collection';
-import { unpublishedEntries } from '$lib/services/workflow';
+import { allUnpublishedEntries } from '$lib/services/workflow';
 import { createMockEntry, initTestConfig, setEntries } from '$lib/test/config';
 import { createMockDraft, renderWithDraft } from '$lib/test/draft';
 
@@ -18,8 +17,8 @@ const pagesCollection = {
   name: 'pages',
   label: 'Pages',
   folder: 'content/pages',
-  nested: { depth: 3 },
-  meta: { path: { widget: 'string', index_file: 'index' } },
+  nested: { depth: 4 },
+  meta: { path: { index_file: 'index' } },
   fields: [{ name: 'title', widget: 'string' }],
 };
 
@@ -58,8 +57,6 @@ const getLabel = (element) => element.querySelector('.label')?.textContent?.trim
  */
 const openPicker = async () => {
   await page.getByRole('button', { name: 'Parent Folder' }).click();
-  // A Sveltia UI tree starts handling clicks 100 ms after it’s opened
-  await sleep(150);
 };
 
 /** @type {Collection} */
@@ -69,7 +66,7 @@ const localizedCollection = {
   folder: 'content/localized',
   nested: { depth: 3 },
   i18n: { structure: 'multiple_folders', locales: ['en', 'fr'], default_locale: 'en' },
-  meta: { path: { widget: 'string', index_file: 'index' } },
+  meta: { path: { index_file: 'index' } },
   fields: [{ name: 'title', widget: 'string' }],
 };
 
@@ -79,7 +76,7 @@ const docsCollection = {
   label: 'Docs',
   folder: 'content/docs',
   nested: { depth: 3, subfolders: false },
-  meta: { path: { widget: 'string' } },
+  meta: { path: {} },
   fields: [{ name: 'title', widget: 'string' }],
 };
 
@@ -132,7 +129,7 @@ describe('PathEditor', () => {
   });
 
   beforeEach(() => {
-    unpublishedEntries.current = [];
+    allUnpublishedEntries.current = [];
   });
 
   test('offers the folders in a tree, opened down to the current one', async () => {
@@ -203,7 +200,7 @@ describe('PathEditor', () => {
   });
 
   test('counts the unpublished entries in', async () => {
-    unpublishedEntries.current = [
+    allUnpublishedEntries.current = [
       /** @type {any} */ ({
         ...createMockEntry({
           slug: 'blog/index',
@@ -231,6 +228,8 @@ describe('PathEditor', () => {
     await expect
       .element(page.getByRole('alert'))
       .toHaveTextContent('error The entry cannot be moved into one of its own subfolders.');
+    // The validation panel finds the editor by its validation key
+    expect(document.querySelector('.field[data-validation-key="_path"]')).not.toBeNull();
 
     draft.validities._default._path = { valid: false, duplicateError: true };
     await expect
@@ -290,6 +289,33 @@ describe('PathEditor', () => {
     await expect
       .element(page.getByRole('button', { name: 'Parent Folder' }))
       .toHaveTextContent('folder api-reference expand_more');
+  });
+
+  test('creates no folder deeper than the collection’s depth', async () => {
+    const draft = createMockDraft({
+      collectionName: 'docs',
+      draft: { collection: getCollection('docs'), currentPath: 'guides/advanced' },
+    });
+
+    await renderWithDraft(PathEditor, { draft, props: { locale: '_default' } });
+
+    // An entry in a new folder here would be 4 levels down, beyond the depth of 3
+    await expect.element(page.getByRole('button', { name: 'New Folder' })).toBeDisabled();
+  });
+
+  test('can’t move a read-only entry', async () => {
+    const draft = createMockDraft({
+      collectionName: 'docs',
+      draft: {
+        collection: { .../** @type {any} */ (getCollection('docs')), readonly: true },
+        currentPath: 'guides',
+      },
+    });
+
+    await renderWithDraft(PathEditor, { draft, props: { locale: '_default' } });
+
+    await expect.element(page.getByRole('button', { name: 'Parent Folder' })).toBeDisabled();
+    await expect.element(page.getByRole('button', { name: 'New Folder' })).toBeDisabled();
   });
 
   test('describes the folder in the locale, where it can’t be changed', async () => {
@@ -363,7 +389,7 @@ describe('PathEditor', () => {
     await expect.element(page.getByRole('button', { name: 'New Folder' })).toBeEnabled();
   });
 
-  test('renders nothing for a nested collection without entries', async () => {
+  test('renders nothing while a collection of nested entries is empty', async () => {
     const draft = createMockDraft({
       collectionName: 'empty-pages',
       draft: { collection: getCollection('empty-pages'), currentPath: '' },

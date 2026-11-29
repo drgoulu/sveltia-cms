@@ -7,7 +7,10 @@ import {
   determineInitialLocales,
   determineOmitDefaultLocale,
   determineStructure,
+  getDraftI18nConfig,
   normalizeI18nConfig,
+  usesMultiFileStructure,
+  usesSingleFileStructure,
 } from '.';
 
 /**
@@ -162,7 +165,7 @@ describe('Test normalizeI18nConfig()', () => {
       allLocales: ['en', 'fr'],
       initialLocales: ['en', 'fr'],
       defaultLocale: 'en',
-      saveAllLocales: true,
+      canToggleLocales: false,
       canonicalSlug,
       omitDefaultLocaleFromFilePath: false,
       omitDefaultLocaleFromPreviewPath: false,
@@ -181,7 +184,7 @@ describe('Test normalizeI18nConfig()', () => {
       allLocales: ['en', 'fr'],
       initialLocales: ['en', 'fr'],
       defaultLocale: 'en',
-      saveAllLocales: true,
+      canToggleLocales: false,
       canonicalSlug,
       omitDefaultLocaleFromFilePath: false,
       omitDefaultLocaleFromPreviewPath: false,
@@ -200,7 +203,7 @@ describe('Test normalizeI18nConfig()', () => {
       allLocales: ['_default'],
       initialLocales: ['_default'],
       defaultLocale: '_default',
-      saveAllLocales: true,
+      canToggleLocales: false,
       canonicalSlug,
       omitDefaultLocaleFromFilePath: false,
       omitDefaultLocaleFromPreviewPath: false,
@@ -234,7 +237,7 @@ describe('Test normalizeI18nConfig()', () => {
       allLocales: ['en', 'de', 'fr'],
       initialLocales: ['en', 'de', 'fr'],
       defaultLocale: 'fr',
-      saveAllLocales: true,
+      canToggleLocales: false,
       canonicalSlug,
       omitDefaultLocaleFromFilePath: false,
       omitDefaultLocaleFromPreviewPath: false,
@@ -253,7 +256,7 @@ describe('Test normalizeI18nConfig()', () => {
       allLocales: ['en', 'de', 'fr'],
       initialLocales: ['en', 'de', 'fr'],
       defaultLocale: 'fr',
-      saveAllLocales: true,
+      canToggleLocales: false,
       canonicalSlug,
       omitDefaultLocaleFromFilePath: false,
       omitDefaultLocaleFromPreviewPath: false,
@@ -272,7 +275,7 @@ describe('Test normalizeI18nConfig()', () => {
       allLocales: ['_default'],
       initialLocales: ['_default'],
       defaultLocale: '_default',
-      saveAllLocales: true,
+      canToggleLocales: false,
       canonicalSlug,
       omitDefaultLocaleFromFilePath: false,
       omitDefaultLocaleFromPreviewPath: false,
@@ -315,7 +318,7 @@ describe('Test normalizeI18nConfig()', () => {
       allLocales: ['fr'],
       initialLocales: ['fr'],
       defaultLocale: 'fr',
-      saveAllLocales: true,
+      canToggleLocales: false,
       canonicalSlug,
       omitDefaultLocaleFromFilePath: false,
       omitDefaultLocaleFromPreviewPath: false,
@@ -349,7 +352,7 @@ describe('Test normalizeI18nConfig()', () => {
       allLocales: ['es'],
       initialLocales: ['es'],
       defaultLocale: 'es',
-      saveAllLocales: true,
+      canToggleLocales: false,
       canonicalSlug,
       omitDefaultLocaleFromFilePath: false,
       omitDefaultLocaleFromPreviewPath: false,
@@ -383,7 +386,7 @@ describe('Test normalizeI18nConfig()', () => {
       allLocales: ['de'],
       initialLocales: ['de'],
       defaultLocale: 'de',
-      saveAllLocales: true,
+      canToggleLocales: false,
       canonicalSlug,
       omitDefaultLocaleFromFilePath: false,
       omitDefaultLocaleFromPreviewPath: false,
@@ -408,7 +411,7 @@ describe('Test normalizeI18nConfig()', () => {
       allLocales: ['de'],
       initialLocales: ['de'],
       defaultLocale: 'de',
-      saveAllLocales: true,
+      canToggleLocales: false,
       canonicalSlug,
       omitDefaultLocaleFromFilePath: false,
       omitDefaultLocaleFromPreviewPath: false,
@@ -432,7 +435,7 @@ describe('Test normalizeI18nConfig()', () => {
       allLocales: ['de'],
       initialLocales: ['de'],
       defaultLocale: 'de',
-      saveAllLocales: true,
+      canToggleLocales: false,
       canonicalSlug,
       omitDefaultLocaleFromFilePath: false,
       omitDefaultLocaleFromPreviewPath: false,
@@ -467,7 +470,7 @@ describe('Test normalizeI18nConfig()', () => {
         allLocales: ['es'],
         initialLocales: ['es'],
         defaultLocale: 'es',
-        saveAllLocales: true,
+        canToggleLocales: false,
         canonicalSlug,
         omitDefaultLocaleFromFilePath: false,
         omitDefaultLocaleFromPreviewPath: false,
@@ -496,7 +499,7 @@ describe('Test normalizeI18nConfig()', () => {
       allLocales: ['es'],
       initialLocales: ['es'],
       defaultLocale: 'es',
-      saveAllLocales: true,
+      canToggleLocales: false,
       canonicalSlug,
       omitDefaultLocaleFromFilePath: false,
       omitDefaultLocaleFromPreviewPath: false,
@@ -520,40 +523,7 @@ describe('Test normalizeI18nConfig()', () => {
       allLocales: ['es'],
       initialLocales: ['es'],
       defaultLocale: 'es',
-      saveAllLocales: true,
-      canonicalSlug,
-      omitDefaultLocaleFromFilePath: false,
-      omitDefaultLocaleFromPreviewPath: false,
-    });
-  });
-
-  test('config with `save_all_locales: false`', async () => {
-    // @ts-ignore
-    (await import('$lib/services/config')).cmsConfig = {
-      current: {
-        ...cmsConfigBase,
-        i18n: {
-          locales: ['en', 'de', 'fr'],
-          save_all_locales: false,
-        },
-        collections: [collectionWithI18n],
-      },
-    };
-
-    expect(normalizeI18nConfig(collectionWithI18n)).toEqual({
-      structure: 'single_file',
-      structureMap: {
-        i18nSingleFile: true,
-        i18nSingleFileDefaultRoot: false,
-        i18nMultiFile: false,
-        i18nMultiFolder: false,
-        i18nMultiRootFolder: false,
-      },
-      i18nEnabled: true,
-      allLocales: ['en', 'de', 'fr'],
-      initialLocales: ['en', 'de', 'fr'],
-      defaultLocale: 'en',
-      saveAllLocales: false,
+      canToggleLocales: false,
       canonicalSlug,
       omitDefaultLocaleFromFilePath: false,
       omitDefaultLocaleFromPreviewPath: false,
@@ -586,7 +556,7 @@ describe('Test normalizeI18nConfig()', () => {
       allLocales: ['en', 'de', 'fr'],
       initialLocales: ['en', 'de'],
       defaultLocale: 'en',
-      saveAllLocales: false,
+      canToggleLocales: true,
       canonicalSlug,
       omitDefaultLocaleFromFilePath: false,
       omitDefaultLocaleFromPreviewPath: false,
@@ -619,7 +589,7 @@ describe('Test normalizeI18nConfig()', () => {
       allLocales: ['en', 'de', 'fr'],
       initialLocales: ['en', 'de', 'fr'],
       defaultLocale: 'en',
-      saveAllLocales: false,
+      canToggleLocales: true,
       canonicalSlug,
       omitDefaultLocaleFromFilePath: false,
       omitDefaultLocaleFromPreviewPath: false,
@@ -652,7 +622,7 @@ describe('Test normalizeI18nConfig()', () => {
       allLocales: ['en', 'de', 'fr'],
       initialLocales: ['en'],
       defaultLocale: 'en',
-      saveAllLocales: false,
+      canToggleLocales: true,
       canonicalSlug,
       omitDefaultLocaleFromFilePath: false,
       omitDefaultLocaleFromPreviewPath: false,
@@ -685,14 +655,14 @@ describe('Test normalizeI18nConfig()', () => {
       allLocales: ['en', 'de', 'fr'],
       initialLocales: ['en', 'de'], // `en` should be included because it’s default
       defaultLocale: 'en',
-      saveAllLocales: false,
+      canToggleLocales: true,
       canonicalSlug,
       omitDefaultLocaleFromFilePath: false,
       omitDefaultLocaleFromPreviewPath: false,
     });
   });
 
-  test('config with omit_default_locale_from_filename in multi-file structure (line 222)', async () => {
+  test('config with omit_default_locale_from_file_path in multi-file structure (line 222)', async () => {
     // @ts-ignore
     (await import('$lib/services/config')).cmsConfig = {
       current: {
@@ -700,7 +670,7 @@ describe('Test normalizeI18nConfig()', () => {
         i18n: {
           structure: 'multiple_files',
           locales: ['en', 'de', 'fr'],
-          omit_default_locale_from_filename: true,
+          omit_default_locale_from_file_path: true,
         },
         collections: [collectionWithI18n],
       },
@@ -720,14 +690,14 @@ describe('Test normalizeI18nConfig()', () => {
       allLocales: ['en', 'de', 'fr'],
       initialLocales: ['en', 'de', 'fr'],
       defaultLocale: 'en',
-      saveAllLocales: true,
+      canToggleLocales: false,
       canonicalSlug,
       omitDefaultLocaleFromFilePath: true,
       omitDefaultLocaleFromPreviewPath: false, // Should be true because i18nMultiFile is true
     });
   });
 
-  test('config with omit_default_locale_from_filename in single-file structure (line 222)', async () => {
+  test('config with omit_default_locale_from_file_path in single-file structure (line 222)', async () => {
     // @ts-ignore
     (await import('$lib/services/config')).cmsConfig = {
       current: {
@@ -735,7 +705,7 @@ describe('Test normalizeI18nConfig()', () => {
         i18n: {
           structure: 'single_file',
           locales: ['en', 'de', 'fr'],
-          omit_default_locale_from_filename: true,
+          omit_default_locale_from_file_path: true,
         },
         collections: [collectionWithI18n],
       },
@@ -755,56 +725,14 @@ describe('Test normalizeI18nConfig()', () => {
       allLocales: ['en', 'de', 'fr'],
       initialLocales: ['en', 'de', 'fr'],
       defaultLocale: 'en',
-      saveAllLocales: true,
+      canToggleLocales: false,
       canonicalSlug,
       omitDefaultLocaleFromFilePath: false,
       omitDefaultLocaleFromPreviewPath: false, // Should be false because i18nMultiFile is false
     });
   });
 
-  test('config with omit_default_locale_from_filename and file with locale placeholder (line 223)', async () => {
-    // @ts-ignore
-    (await import('$lib/services/config')).cmsConfig = {
-      current: {
-        ...cmsConfigBase,
-        i18n: {
-          structure: 'multiple_folders', // File will change this to multiple_files
-          locales: ['en', 'de', 'fr'],
-          omit_default_locale_from_filename: true,
-        },
-        collections: [collectionWithI18n],
-      },
-    };
-
-    const fileWithLocale = {
-      name: 'translations',
-      file: 'data/strings.{{locale}}.json',
-      fields: [],
-      i18n: true,
-    };
-
-    // When file param contains {{locale}} pattern, regex matches and returns true
-    expect(normalizeI18nConfig(collectionWithI18n, fileWithLocale)).toEqual({
-      structure: 'multiple_files', // File with {{locale}} determines multiple_files
-      structureMap: {
-        i18nSingleFile: false,
-        i18nSingleFileDefaultRoot: false,
-        i18nMultiFile: true,
-        i18nMultiFolder: false,
-        i18nMultiRootFolder: false,
-      },
-      i18nEnabled: true,
-      allLocales: ['en', 'de', 'fr'],
-      initialLocales: ['en', 'de', 'fr'],
-      defaultLocale: 'en',
-      saveAllLocales: true,
-      canonicalSlug,
-      omitDefaultLocaleFromFilePath: true,
-      omitDefaultLocaleFromPreviewPath: false, // Regex matches file.file pattern (line 223)
-    });
-  });
-
-  test('config with omit_default_locale_from_filename and file without locale placeholder (line 223)', async () => {
+  test('config with omit_default_locale_from_file_path and file without locale placeholder (line 223)', async () => {
     // @ts-ignore
     (await import('$lib/services/config')).cmsConfig = {
       current: {
@@ -812,7 +740,7 @@ describe('Test normalizeI18nConfig()', () => {
         i18n: {
           structure: 'multiple_files', // File will change this to single_file
           locales: ['en', 'de', 'fr'],
-          omit_default_locale_from_filename: true,
+          omit_default_locale_from_file_path: true,
         },
         collections: [collectionWithI18n],
       },
@@ -839,7 +767,7 @@ describe('Test normalizeI18nConfig()', () => {
       allLocales: ['en', 'de', 'fr'],
       initialLocales: ['en', 'de', 'fr'],
       defaultLocale: 'en',
-      saveAllLocales: true,
+      canToggleLocales: false,
       canonicalSlug,
       omitDefaultLocaleFromFilePath: false,
       omitDefaultLocaleFromPreviewPath: false, // False because regex doesn't match (line 223)
@@ -880,7 +808,7 @@ describe('Test normalizeI18nConfig()', () => {
       allLocales: ['en', 'de', 'fr'],
       initialLocales: ['en', 'de', 'fr'],
       defaultLocale: 'en',
-      saveAllLocales: true,
+      canToggleLocales: false,
       canonicalSlug,
       omitDefaultLocaleFromFilePath: true,
       omitDefaultLocaleFromPreviewPath: false,
@@ -922,7 +850,7 @@ describe('Test normalizeI18nConfig()', () => {
       allLocales: ['en', 'de', 'fr'],
       initialLocales: ['en', 'de', 'fr'],
       defaultLocale: 'en',
-      saveAllLocales: true,
+      canToggleLocales: false,
       canonicalSlug,
       omitDefaultLocaleFromFilePath: true,
       omitDefaultLocaleFromPreviewPath: false, // Regex matches folder pattern ({{locale}}/)
@@ -964,119 +892,75 @@ describe('Test normalizeI18nConfig()', () => {
       allLocales: ['en', 'de', 'fr'],
       initialLocales: ['en', 'de', 'fr'],
       defaultLocale: 'en',
-      saveAllLocales: true,
+      canToggleLocales: false,
       canonicalSlug,
       omitDefaultLocaleFromFilePath: true,
       omitDefaultLocaleFromPreviewPath: false, // Regex matches root folder pattern ({{locale}}/)
     });
   });
 
-  test('backward compatibility: both legacy and new option names work together (new option takes precedence)', async () => {
+  test('config with the locale placeholder in the collection folder', async () => {
     // @ts-ignore
     (await import('$lib/services/config')).cmsConfig = {
       current: {
         ...cmsConfigBase,
         i18n: {
-          structure: 'multiple_files',
+          structure: 'multiple_root_folders',
           locales: ['en', 'de', 'fr'],
-          omit_default_locale_from_filename: false, // Legacy option
-          omit_default_locale_from_file_path: true, // New option
+          omit_default_locale_from_file_path: true,
         },
         collections: [collectionWithI18n],
       },
     };
 
-    const fileWithLocale = {
-      name: 'translations',
-      file: 'data/strings.{{locale}}.json',
-      fields: [],
-      i18n: true,
-    };
+    /** @type {Collection} */
+    const collection = { ...collectionWithI18n, folder: 'content/{{locale}}/posts' };
 
-    // New option takes precedence
-    expect(normalizeI18nConfig(collectionWithI18n, fileWithLocale)).toEqual({
-      structure: 'multiple_files',
+    // The placeholder says where the locale folder goes, so the configured structure is replaced
+    // with `multiple_folders`, and the default locale can be omitted from the file path
+    expect(normalizeI18nConfig(collection)).toEqual({
+      structure: 'multiple_folders',
       structureMap: {
         i18nSingleFile: false,
         i18nSingleFileDefaultRoot: false,
-        i18nMultiFile: true,
-        i18nMultiFolder: false,
+        i18nMultiFile: false,
+        i18nMultiFolder: true,
         i18nMultiRootFolder: false,
       },
       i18nEnabled: true,
       allLocales: ['en', 'de', 'fr'],
       initialLocales: ['en', 'de', 'fr'],
       defaultLocale: 'en',
-      saveAllLocales: true,
+      canToggleLocales: false,
       canonicalSlug,
       omitDefaultLocaleFromFilePath: true,
-      omitDefaultLocaleFromPreviewPath: false, // New option value
+      omitDefaultLocaleFromPreviewPath: false,
     });
   });
+});
 
-  test('backward compatibility: legacy option still works when new option is not provided', async () => {
-    // @ts-ignore
-    (await import('$lib/services/config')).cmsConfig = {
-      current: {
-        ...cmsConfigBase,
-        i18n: {
-          structure: 'multiple_files',
-          locales: ['en', 'de', 'fr'],
-          omit_default_locale_from_filename: true, // Legacy option only
-        },
-        collections: [collectionWithI18n],
-      },
-    };
+describe('Test getDraftI18nConfig()', () => {
+  const collectionI18n = /** @type {any} */ ({ ...DEFAULT_I18N_CONFIG, i18nEnabled: true });
+  const fileI18n = /** @type {any} */ ({ ...DEFAULT_I18N_CONFIG, defaultLocale: 'ja' });
 
-    const fileWithLocale = {
-      name: 'translations',
-      file: 'data/strings.{{locale}}.json',
-      fields: [],
-      i18n: true,
-    };
-
-    // Legacy option still works
-    expect(normalizeI18nConfig(collectionWithI18n, fileWithLocale)).toEqual({
-      structure: 'multiple_files',
-      structureMap: {
-        i18nSingleFile: false,
-        i18nSingleFileDefaultRoot: false,
-        i18nMultiFile: true,
-        i18nMultiFolder: false,
-        i18nMultiRootFolder: false,
-      },
-      i18nEnabled: true,
-      allLocales: ['en', 'de', 'fr'],
-      initialLocales: ['en', 'de', 'fr'],
-      defaultLocale: 'en',
-      saveAllLocales: true,
-      canonicalSlug,
-      omitDefaultLocaleFromFilePath: true,
-      omitDefaultLocaleFromPreviewPath: false, // Legacy option is converted
+  test('returns the config of the collection file if any', () => {
+    const draft = /** @type {any} */ ({
+      collection: { _i18n: collectionI18n },
+      collectionFile: { _i18n: fileI18n },
     });
+
+    expect(getDraftI18nConfig(draft)).toBe(fileI18n);
   });
 
-  test('config with deprecated multiple_folders_i18n_root structure triggers warnDeprecation (line 238)', async () => {
-    // @ts-ignore
-    (await import('$lib/services/config')).cmsConfig = {
-      current: {
-        ...cmsConfigBase,
-        i18n: {
-          structure: 'multiple_folders_i18n_root',
-          locales: ['en', 'de'],
-          default_locale: 'en',
-        },
-        collections: [collectionWithI18n],
-      },
-    };
+  test('returns the config of the collection otherwise', () => {
+    const draft = /** @type {any} */ ({ collection: { _i18n: collectionI18n } });
 
-    const result = normalizeI18nConfig(collectionWithI18n);
+    expect(getDraftI18nConfig(draft)).toBe(collectionI18n);
+  });
 
-    // The deprecated structure should still work (treated as i18nMultiRootFolder)
-    expect(result.structure).toBe('multiple_folders_i18n_root');
-    expect(result.structureMap.i18nMultiRootFolder).toBe(true);
-    expect(result.i18nEnabled).toBe(true);
-    expect(result.allLocales).toEqual(['en', 'de']);
+  test('returns the default config without a draft', () => {
+    expect(getDraftI18nConfig(undefined)).toBe(DEFAULT_I18N_CONFIG);
+    expect(getDraftI18nConfig(/** @type {any} */ ({}))).toBe(DEFAULT_I18N_CONFIG);
   });
 });
 
@@ -1112,7 +996,49 @@ describe('Test internal helper functions', () => {
 
       expect(determineStructure('multiple_folders', file1)).toBe('multiple_files');
       expect(determineStructure('single_file', file2)).toBe('multiple_files');
-      expect(determineStructure('multiple_folders_i18n_root', file3)).toBe('multiple_files');
+      expect(determineStructure('multiple_root_folders', file3)).toBe('multiple_files');
+    });
+
+    test('should return multiple_folders when the folder includes {{locale}}', () => {
+      expect(determineStructure('single_file', undefined, 'content/{{locale}}/posts')).toBe(
+        'multiple_folders',
+      );
+      expect(determineStructure('multiple_files', undefined, '{{locale}}/posts')).toBe(
+        'multiple_folders',
+      );
+      expect(determineStructure('multiple_root_folders', undefined, 'content/{{locale}}')).toBe(
+        'multiple_folders',
+      );
+    });
+
+    test('should return default structure when the folder does not include {{locale}}', () => {
+      expect(determineStructure('multiple_root_folders', undefined, 'content/posts')).toBe(
+        'multiple_root_folders',
+      );
+      expect(determineStructure('single_file', undefined, '')).toBe('single_file');
+    });
+
+    test('should ignore the folder when a file is given', () => {
+      const file = { name: 'home', file: 'data/home.json', fields: [] };
+
+      expect(determineStructure('multiple_folders', file, 'content/{{locale}}/posts')).toBe(
+        'single_file',
+      );
+    });
+
+    test('should return single_file for an entry collection storing all the entries in one file', () => {
+      expect(determineStructure('multiple_folders', undefined, undefined, 'data/a.json')).toBe(
+        'single_file',
+      );
+      expect(determineStructure('multiple_files', undefined, undefined, 'data/a.json')).toBe(
+        'single_file',
+      );
+    });
+
+    test('should preserve single_file_default_root for an entry collection storing all the entries in one file', () => {
+      expect(
+        determineStructure('single_file_default_root', undefined, undefined, 'data/a.json'),
+      ).toBe('single_file_default_root');
     });
   });
 
@@ -1167,16 +1093,6 @@ describe('Test internal helper functions', () => {
       });
     });
 
-    test('should set i18nMultiRootFolder to true for multiple_folders_i18n_root', () => {
-      expect(createStructureMap(true, 'multiple_folders_i18n_root')).toEqual({
-        i18nSingleFile: false,
-        i18nSingleFileDefaultRoot: false,
-        i18nMultiFile: false,
-        i18nMultiFolder: false,
-        i18nMultiRootFolder: true,
-      });
-    });
-
     test('should set i18nMultiRootFolder to true for multiple_root_folders', () => {
       expect(createStructureMap(true, 'multiple_root_folders')).toEqual({
         i18nSingleFile: false,
@@ -1185,15 +1101,6 @@ describe('Test internal helper functions', () => {
         i18nMultiFolder: false,
         i18nMultiRootFolder: true,
       });
-    });
-
-    test('should set i18nMultiRootFolder to true for both deprecated and new root folder structures', () => {
-      const deprecatedResult = createStructureMap(true, 'multiple_folders_i18n_root');
-      const newResult = createStructureMap(true, 'multiple_root_folders');
-
-      expect(deprecatedResult.i18nMultiRootFolder).toBe(true);
-      expect(newResult.i18nMultiRootFolder).toBe(true);
-      expect(deprecatedResult).toEqual(newResult);
     });
   });
 
@@ -1330,6 +1237,18 @@ describe('Test internal helper functions', () => {
       expect(determineOmitDefaultLocale(true, baseStructureMap, file)).toBe(false);
     });
 
+    test.each([
+      'i18n/{{locale}}.yaml',
+      'data/settings_{{locale}}.json',
+      'settings-{{locale}}.json',
+      '{{locale}}.md',
+    ])('should return false for file with {{locale}} that can’t be removed: %s', (path) => {
+      /** @type {CollectionFile} */
+      const file = { name: 'about', file: path, fields: [] };
+
+      expect(determineOmitDefaultLocale(true, baseStructureMap, file)).toBe(false);
+    });
+
     test('should return false for file with {{locale}} at end of path (no separator)', () => {
       /** @type {CollectionFile} */
       const file = { name: 'about', file: 'content/about-{{locale}}', fields: [] };
@@ -1343,6 +1262,29 @@ describe('Test internal helper functions', () => {
       const file = { name: 'about', file: 'content/about.md', fields: [] }; // no {{locale}}
 
       expect(determineOmitDefaultLocale(true, structureMap, file)).toBe(false);
+    });
+  });
+
+  describe('usesSingleFileStructure', () => {
+    test('should detect the single file structures', () => {
+      expect(usesSingleFileStructure(createStructureMap(true, 'single_file'))).toBe(true);
+      expect(usesSingleFileStructure(createStructureMap(true, 'single_file_default_root'))).toBe(
+        true,
+      );
+      expect(usesSingleFileStructure(createStructureMap(true, 'multiple_files'))).toBe(false);
+      expect(usesSingleFileStructure(createStructureMap(false, 'single_file'))).toBe(false);
+      expect(usesSingleFileStructure({})).toBe(false);
+    });
+  });
+
+  describe('usesMultiFileStructure', () => {
+    test('should detect the multiple file structures', () => {
+      expect(usesMultiFileStructure(createStructureMap(true, 'multiple_files'))).toBe(true);
+      expect(usesMultiFileStructure(createStructureMap(true, 'multiple_folders'))).toBe(true);
+      expect(usesMultiFileStructure(createStructureMap(true, 'multiple_root_folders'))).toBe(true);
+      expect(usesMultiFileStructure(createStructureMap(true, 'single_file'))).toBe(false);
+      expect(usesMultiFileStructure(createStructureMap(false, 'multiple_files'))).toBe(false);
+      expect(usesMultiFileStructure({})).toBe(false);
     });
   });
 });

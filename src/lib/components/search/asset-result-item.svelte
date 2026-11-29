@@ -4,6 +4,7 @@
 
   import AssetPreview from '$lib/components/assets/shared/asset-preview.svelte';
   import { goto } from '$lib/services/app/navigation';
+  import { getAssetLibraryPath } from '$lib/services/assets/route';
   import { getFolderLabelByCollection } from '$lib/services/assets/view';
 
   /**
@@ -16,18 +17,14 @@
    */
 
   /** @type {Props} */
-  let {
-    /* eslint-disable prefer-const */
-    asset,
-    /* eslint-enable prefer-const */
-  } = $props();
+  let { asset } = $props();
 
   const { path, name, folder, kind } = $derived(asset);
 </script>
 
 <GridRow
   onclick={() => {
-    goto(`/assets/${path}`, { transitionType: 'forwards' });
+    goto(getAssetLibraryPath(path), { transitionType: 'forwards' });
   }}
 >
   <GridCell class="image">

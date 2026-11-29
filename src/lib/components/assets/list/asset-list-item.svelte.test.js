@@ -44,7 +44,7 @@ describe('AssetListItem', () => {
     const { onSelectionChange } = await renderItem();
     const row = page.getByRole('row', { name: 'photo.png' });
 
-    await expect.element(row).toHaveAttribute('aria-rowindex', '3');
+    await expect.element(row).toHaveAttribute('aria-rowindex', '4');
     await expect.element(row.getByRole('img', { name: 'photo.png' })).toBeInTheDocument();
     await expect.element(row.getByText('photo.png')).toBeInTheDocument();
 
@@ -97,5 +97,30 @@ describe('AssetListItem', () => {
 
     await renderItem({ viewType: 'list' });
     await expect.element(page.getByText('photo.png')).toBeInTheDocument();
+  });
+
+  test('attaches the drag source to the row, when given', async () => {
+    const cleanup = vi.fn();
+
+    const dragSource = vi.fn((/** @type {HTMLElement} */ element) => {
+      element.draggable = true;
+
+      return cleanup;
+    });
+
+    await renderItem({ dragSource });
+
+    const row = page.getByRole('row', { name: 'photo.png' });
+
+    await expect.element(row).toHaveAttribute('draggable', 'true');
+    expect(dragSource).toHaveBeenCalledWith(row.element());
+  });
+
+  test('leaves the row undraggable without a drag source', async () => {
+    await renderItem();
+
+    await expect
+      .element(page.getByRole('row', { name: 'photo.png' }))
+      .not.toHaveAttribute('draggable', 'true');
   });
 });

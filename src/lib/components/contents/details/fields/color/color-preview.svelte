@@ -2,7 +2,7 @@
   @component
   Implement the preview for a Color field.
   @see https://decapcms.org/docs/widgets/#color
-  @see https://sveltiacms.app/en/docs/fields/color
+  @see https://sveltiacms.app/docs/fields/color
 -->
 <script>
   import { formatHexAsRGB } from '$lib/services/contents/fields/color/helpers';
@@ -19,12 +19,7 @@
    */
 
   /** @type {FieldPreviewProps & Props} */
-  let {
-    /* eslint-disable prefer-const */
-    fieldConfig,
-    currentValue,
-    /* eslint-enable prefer-const */
-  } = $props();
+  let { fieldConfig, currentValue } = $props();
 
   const { enableAlpha = false } = $derived(fieldConfig);
   const rgb = $derived(formatHexAsRGB(currentValue, { enableAlpha }));

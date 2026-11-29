@@ -4,7 +4,7 @@ import { render } from 'vitest-browser-svelte';
 
 import { getCollection } from '$lib/services/contents/collection';
 import { deployments, deployPollTimedOut, productionSHA } from '$lib/services/deployments';
-import { pageLiveness } from '$lib/services/deployments/ping';
+import { pageLiveness, pingURL } from '$lib/services/deployments/ping';
 import { openNewTab } from '$lib/services/utils/window';
 import { createMockEntry, initTestConfig } from '$lib/test/config';
 
@@ -12,22 +12,29 @@ import PreviewLinkButton from './preview-link-button.svelte';
 
 vi.mock('$lib/services/utils/window', () => ({ openNewTab: vi.fn() }));
 
+// Spy on the liveness check while still running it
+vi.mock('$lib/services/deployments/ping', async (importOriginal) => {
+  /** @type {typeof import('$lib/services/deployments/ping')} */
+  const actual = await importOriginal();
+
+  return { ...actual, pingURL: vi.fn(actual.pingURL) };
+});
+
 const entry = createMockEntry({ slug: 'hello' });
 const pullRequest = /** @type {any} */ ({ number: 1, headSHA: 'abc' });
 
 /**
  * Render the button.
  * @param {Record<string, any>} [props] Props to override.
- * @returns {Promise<void>}
+ * @returns {ReturnType<typeof render>} Render result.
  */
-const renderButton = async (props = {}) => {
-  await render(PreviewLinkButton, {
+const renderButton = (props = {}) =>
+  render(PreviewLinkButton, {
     entry,
     locale: '_default',
     collection: /** @type {any} */ (getCollection('posts')),
     ...props,
   });
-};
 
 describe('PreviewLinkButton', () => {
   beforeAll(async () => {
@@ -49,7 +56,7 @@ describe('PreviewLinkButton', () => {
     deployments.current = {};
     productionSHA.current = '';
     deployPollTimedOut.current = false;
-    pageLiveness.current = {};
+    pageLiveness.clear();
   });
 
   test('links to the entry on the live site', async () => {
@@ -70,6 +77,36 @@ describe('PreviewLinkButton', () => {
 
     await renderButton({ as: 'menuitem' });
     await expect.element(page.getByRole('menuitem', { name: 'View on Live Site' })).toBeEnabled();
+  });
+
+  test('links to the default locale without a locale given', async () => {
+    await renderButton({ locale: undefined });
+    await page.getByRole('button', { name: 'View on Live Site' }).click();
+    expect(openNewTab).toHaveBeenCalledWith('https://example.com/posts/hello');
+  });
+
+  test('can leave out the check of whether the page is live', async () => {
+    await renderButton({ trackDeployState: false });
+    await expect.element(page.getByRole('button', { name: 'View on Live Site' })).toBeEnabled();
+    expect(pingURL).not.toHaveBeenCalled();
+  });
+
+  test('can show its label as a tooltip on an icon-only button', async () => {
+    const { container } = await renderButton({ iconic: true });
+
+    // None unless asked for
+    expect(container.querySelector('[role="tooltip"]')).toBeNull();
+
+    await renderButton({ iconic: true, showTooltip: true });
+    await page.getByRole('button', { name: 'View on Live Site' }).last().hover();
+    await expect.element(page.getByRole('tooltip')).toHaveTextContent('View on Live Site');
+  });
+
+  test('can be kept out of the Tab order', async () => {
+    await renderButton({ iconic: true, tabindex: -1 });
+    await expect
+      .element(page.getByRole('button', { name: 'View on Live Site' }))
+      .toHaveAttribute('tabindex', '-1');
   });
 
   test('links to the deploy preview of an unpublished entry', async () => {
@@ -125,7 +162,10 @@ describe('PreviewLinkButton', () => {
     await expect.element(button).toBeDisabled();
     await expect
       .element(button)
-      .toHaveAttribute('aria-description', 'The preview couldn’t be built.');
+      .toHaveAttribute(
+        'aria-description',
+        'The preview couldn’t be built. This isn’t necessarily caused by your changes. If the problem persists, contact your site administrator.',
+      );
   });
 
   test('checks whether the page is served', async () => {
@@ -133,10 +173,29 @@ describe('PreviewLinkButton', () => {
     // so a URL that hasn’t been checked in the other tests is used
     await renderButton({ entry: createMockEntry({ slug: 'world' }) });
     await expect
-      .poll(() => pageLiveness.current)
+      .poll(() => Object.fromEntries(pageLiveness))
       .toEqual({
         'https://example.com/posts/world': 'unknown',
       });
+  });
+
+  test('checks a page found missing again once the build is reported finished', async () => {
+    productionSHA.current = 'main';
+    deployments.current = { main: { state: 'pending', checkedTime: 0 } };
+
+    await renderButton({ entry: createMockEntry({ slug: 'built' }) });
+
+    const url = 'https://example.com/posts/built';
+
+    await vi.waitFor(() => {
+      expect(pingURL).toHaveBeenLastCalledWith(url, { recheckPending: false });
+    });
+
+    deployments.current = { main: { state: 'ready', checkedTime: 0 } };
+
+    await vi.waitFor(() => {
+      expect(pingURL).toHaveBeenLastCalledWith(url, { recheckPending: true });
+    });
   });
 
   test('renders nothing without a preview path', async () => {

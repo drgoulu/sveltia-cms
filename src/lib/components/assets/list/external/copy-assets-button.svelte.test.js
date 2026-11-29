@@ -1,4 +1,3 @@
-import { sleep } from '@sveltia/utils/misc';
 import { beforeEach, describe, expect, test, vi } from 'vitest';
 import { page } from 'vitest/browser';
 import { render } from 'vitest-browser-svelte';
@@ -33,8 +32,6 @@ const openMenu = async () => {
   // Wait for the previous popup to be unmounted
   await expect.poll(() => document.querySelector('dialog.popup')).toBeNull();
   await page.getByRole('button', { name: 'Copy' }).click();
-  // A Sveltia UI menu starts handling clicks 100 ms after it’s opened
-  await sleep(150);
 };
 
 describe('CopyAssetsButton', () => {
@@ -59,8 +56,8 @@ describe('CopyAssetsButton', () => {
     await page.getByRole('menuitem', { name: 'Public URL' }).click();
     expect(writeText).toHaveBeenLastCalledWith(textURL);
     await expect
-      .element(page.getByRole('alert'))
-      .toHaveTextContent('check_circle URL copied to clipboard.');
+      .element(page.getByRole('status'))
+      .toHaveTextContent('check_circle Success URL copied to clipboard.');
 
     await openMenu();
     await page.getByRole('menuitem', { name: 'File Path' }).click();
@@ -87,8 +84,8 @@ describe('CopyAssetsButton', () => {
       `${textURL}\nhttps://cdn.example.com/images/archive.zip`,
     );
     await expect
-      .element(page.getByRole('alert'))
-      .toHaveTextContent('check_circle 2 URLs copied to clipboard.');
+      .element(page.getByRole('status'))
+      .toHaveTextContent('check_circle Success 2 URLs copied to clipboard.');
   });
 
   test('leaves out the path and ID of a linked file', async () => {
@@ -105,6 +102,15 @@ describe('CopyAssetsButton', () => {
 
   test('can’t copy the data of a binary file', async () => {
     await render(CopyAssetsButton, { assets: [zipAsset] });
+    await openMenu();
+
+    await expect.element(page.getByRole('menuitem', { name: 'File Data' })).toBeDisabled();
+  });
+
+  test('can’t copy the data of an image the clipboard can’t take, such as a HEIC photo', async () => {
+    const heicAsset = createMockExternalAsset({ fileName: 'photo.heic', asset: { kind: 'image' } });
+
+    await render(CopyAssetsButton, { assets: [heicAsset] });
     await openMenu();
 
     await expect.element(page.getByRole('menuitem', { name: 'File Data' })).toBeDisabled();
@@ -145,7 +151,6 @@ describe('CopyAssetsButton', () => {
         ],
       });
       await page.getByRole('button', { name: 'Copy' }).nth(1).click();
-      await sleep(150);
       await page.getByRole('menuitem', { name: 'File Data' }).click();
       await vi.waitFor(() => expect(write).toHaveBeenCalledTimes(2));
     } finally {

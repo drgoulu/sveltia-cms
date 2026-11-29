@@ -1,21 +1,17 @@
-import { TEMPLATE_TAG_REPLACE_REGEX } from '$lib/services/common/template/constants';
-import { hasField } from '$lib/services/config/parser/utils/fields';
+import {
+  DEFAULT_TRANSFORMATION_REGEX,
+  FIELD_TAG_PREFIX_REGEX,
+} from '$lib/services/common/template/constants';
+import { getTemplateTags } from '$lib/services/common/template/tags';
+import { stripFieldTagPrefix } from '$lib/services/common/template/utils';
+import { findFields, hasField } from '$lib/services/config/parser/utils/fields';
 import { addMessage } from '$lib/services/config/parser/utils/validator';
+import { MEDIA_FIELD_TYPES } from '$lib/services/contents/fields';
 
 /**
  * @import { ConfigParserCollectors, ConfigParserContext } from '$lib/types/private';
  * @import { Field } from '$lib/types/public';
  */
-
-/**
- * Pattern matching the prefix that marks a template tag as an explicit reference to an entry field.
- */
-const FIELD_TAG_PREFIX_REGEX = /^fields\./;
-/**
- * Pattern matching a `default` transformation, which supplies a value of its own when the tag
- * resolves to nothing, so an undefined field is no longer a problem.
- */
-const DEFAULT_TRANSFORMATION_REGEX = /\|\s*default\s*\(/;
 
 /**
  * Check that the fields an option refers to are defined, and report each one that isn’t. The
@@ -30,6 +26,10 @@ const DEFAULT_TRANSFORMATION_REGEX = /\|\s*default\s*\(/;
  * special while `fields.slug` is the field of that name.
  * @param {boolean} [args.prefixedOnly] Whether only the tags with the explicit `fields.` prefix
  * refer to fields, as in a template whose bare tags mean something else.
+ * @param {'error' | 'warning'} [args.type] Type of the message reported for a missing field.
+ * Defaults to an error.
+ * @param {string} [args.strKey] Key of the message reported for a missing field. The message can
+ * use the `option` and `name` values.
  * @param {Field[]} args.fields Fields the option can refer to.
  * @param {ConfigParserContext} args.context Context.
  * @param {ConfigParserCollectors} args.collectors Collectors.
@@ -40,6 +40,8 @@ export const checkFieldReferences = ({
   keyPaths,
   specialTags = [],
   prefixedOnly = false,
+  type,
+  strKey = 'option_field_not_found',
   fields,
   context,
   collectors,
@@ -48,11 +50,7 @@ export const checkFieldReferences = ({
   const references = [];
 
   if (typeof template === 'string') {
-    [...template.matchAll(TEMPLATE_TAG_REPLACE_REGEX)].forEach(([, tag]) => {
-      // A transformation follows the tag name after a pipe. The name itself never contains one,
-      // so the first segment is the key path even when an argument does
-      const keyPath = tag.split('|')[0].trim();
-
+    getTemplateTags(template).forEach(({ content: tag, name: keyPath }) => {
       if (
         DEFAULT_TRANSFORMATION_REGEX.test(tag) ||
         (prefixedOnly && !FIELD_TAG_PREFIX_REGEX.test(keyPath)) ||
@@ -72,13 +70,48 @@ export const checkFieldReferences = ({
   }
 
   references.forEach((keyPath) => {
-    if (!hasField(fields, keyPath.replace(FIELD_TAG_PREFIX_REGEX, ''))) {
+    if (!hasField(fields, stripFieldTagPrefix(keyPath))) {
       addMessage({
-        strKey: 'option_field_not_found',
+        type,
+        strKey,
         values: { option, name: keyPath },
         context,
         collectors,
       });
     }
   });
+};
+
+/**
+ * Check that the `thumbnail` option of a List or Object field names an Image or File subfield. Any
+ * other field type is skipped at runtime, so no thumbnail is shown.
+ * @param {object} args Arguments.
+ * @param {any} args.thumbnail The `thumbnail` option. A value of another type is reported against
+ * the JSON schema, so it’s ignored here.
+ * @param {Field[]} args.fields Subfields the option can refer to.
+ * @param {ConfigParserContext} args.context Context.
+ * @param {ConfigParserCollectors} args.collectors Collectors.
+ */
+export const checkThumbnailField = ({ thumbnail, fields, context, collectors }) => {
+  checkFieldReferences({ option: 'thumbnail', keyPaths: thumbnail, fields, context, collectors });
+
+  if (typeof thumbnail !== 'string' || !thumbnail) {
+    return;
+  }
+
+  // A name shared by the subfields of several variable types resolves to each of them, and the
+  // runtime looks the field up per item type, so any Image or File field among them will do
+  const fieldTypes = findFields(fields, stripFieldTagPrefix(thumbnail)).map(
+    ({ widget: fieldType = 'string' }) => fieldType,
+  );
+
+  // A missing field is reported above
+  if (fieldTypes.length && !fieldTypes.some((fieldType) => MEDIA_FIELD_TYPES.includes(fieldType))) {
+    addMessage({
+      strKey: 'thumbnail_field_not_media',
+      values: { name: thumbnail, widget: fieldTypes[0] },
+      context,
+      collectors,
+    });
+  }
 };

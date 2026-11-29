@@ -1,10 +1,18 @@
 import { isObject } from '@sveltia/utils/object';
 
-import { TEMPLATE_TAG_REPLACE_REGEX } from '$lib/services/common/template/constants';
-import { hasField } from '$lib/services/config/parser/utils/fields';
+import { getTemplateTags } from '$lib/services/common/template/tags';
+import { stripFieldTagPrefix } from '$lib/services/common/template/utils';
+import { hasSlugTag } from '$lib/services/config/parser/collections/array-file';
+import { checkMultipleDefault } from '$lib/services/config/parser/utils/defaults';
+import {
+  getCanonicalSlugKey,
+  hasField,
+  isNonFieldSortKey,
+} from '$lib/services/config/parser/utils/fields';
 import { addMessage, checkUnsupportedOptions } from '$lib/services/config/parser/utils/validator';
-import { DEFAULT_CANONICAL_SLUG } from '$lib/services/contents/i18n/config/constants';
-import { mergeI18nConfigs } from '$lib/services/contents/i18n/config/merge';
+import { SINGLETONS_COLLECTION_NAME } from '$lib/services/contents/collection/constants';
+import { getOrderFieldKey } from '$lib/services/contents/collection/entries/reorder/config';
+import { getPublishMode, isWorkflowMode } from '$lib/services/workflow/config';
 
 /**
  * @import {
@@ -15,7 +23,6 @@ import { mergeI18nConfigs } from '$lib/services/contents/i18n/config/merge';
  * UnsupportedOption,
  * } from '$lib/types/private';
  * @import {
- * CmsConfig,
  * Collection,
  * CollectionDivider,
  * CollectionFile,
@@ -46,31 +53,6 @@ const UNSUPPORTED_OPTIONS = [
   // applicable.
   { type: 'warning', prop: 'options_length', strKey: 'unsupported_ignored_option' },
 ];
-
-/**
- * Get the canonical slug key for the referenced collection or file. When i18n is enabled, the key —
- * `translationKey` by default — is added to the content of each localized entry, allowing entries
- * to be matched across locales. It can therefore be used as the `value_field` of a Relation field
- * even though it’s not defined as a field.
- * @param {object} args Arguments.
- * @param {CmsConfig | undefined} args.cmsConfig The site configuration.
- * @param {Collection | CollectionDivider | InternalSingletonCollection} args.collection Referenced
- * collection.
- * @param {CollectionFile} [args.file] Referenced collection file, if the collection is a file
- * collection.
- * @returns {string | undefined} The key, or `undefined` if i18n is not enabled for the collection
- * or file.
- * @see https://sveltiacms.app/en/docs/i18n#localizing-entry-slugs
- */
-const getCanonicalSlugKey = ({ cmsConfig, collection, file }) => {
-  const config = mergeI18nConfigs({ cmsConfig, collection, file });
-
-  if (!config?.locales?.length) {
-    return undefined;
-  }
-
-  return config.canonical_slug?.key ?? DEFAULT_CANONICAL_SLUG.key;
-};
 
 /**
  * Options of a Relation field that refer to fields defined in the referenced collection or file,
@@ -107,7 +89,7 @@ const checkFieldReference = ({
   context,
   collectors,
 }) => {
-  const tags = [...reference.matchAll(TEMPLATE_TAG_REPLACE_REGEX)].map(([, tag]) => tag);
+  const tags = getTemplateTags(reference).map(({ content }) => content);
 
   // A plain field name like `userId` is equivalent to `{{userId}}`, meaning that `slug` refers to
   // the `slug` field while `{{slug}}` refers to the entry slug
@@ -117,7 +99,7 @@ const checkFieldReference = ({
 
   keyPaths.forEach((keyPath) => {
     // The `fields.` prefix is supported for compatibility with other config options
-    const key = keyPath.replace(/^fields\./, '');
+    const key = stripFieldTagPrefix(keyPath);
 
     if (key !== canonicalSlugKey && !hasField(fields, key)) {
       addMessage({ strKey, context, collectors, values: { field: keyPath } });
@@ -133,11 +115,20 @@ const checkFieldReference = ({
  * @param {Field[]} args.fields Fields defined in the referenced collection or file.
  * @param {string | undefined} args.canonicalSlugKey The canonical slug key of the referenced
  * collection or file, if i18n is enabled.
+ * @param {string | undefined} args.orderFieldKey The reorder field key of the referenced
+ * collection, if any. It can be a sort key without being defined as a field.
  * @param {ConfigParserContext} args.context Context.
  * @param {ConfigParserCollectors} args.collectors Collectors.
  */
-const checkFieldReferences = ({ fieldConfig, fields, canonicalSlugKey, context, collectors }) => {
-  const { filters } = fieldConfig;
+const checkFieldReferences = ({
+  fieldConfig,
+  fields,
+  canonicalSlugKey,
+  orderFieldKey,
+  context,
+  collectors,
+}) => {
+  const { file: fileName, filters, sort_by: sortBy } = fieldConfig;
 
   // A filter’s `field` is a single key path, where `slug` is the entry slug and the `fields.`
   // prefix marks a field, the same as in a template. A filter on an unknown field matches no
@@ -147,7 +138,7 @@ const checkFieldReferences = ({ fieldConfig, fields, canonicalSlugKey, context, 
       const field = isObject(filter) ? filter.field : undefined;
 
       if (typeof field === 'string' && field && field !== 'slug') {
-        const key = field.replace(/^fields\./, '');
+        const key = stripFieldTagPrefix(field);
 
         if (key !== canonicalSlugKey && !hasField(fields, key)) {
           addMessage({
@@ -158,6 +149,26 @@ const checkFieldReferences = ({ fieldConfig, fields, canonicalSlugKey, context, 
           });
         }
       }
+    });
+  }
+
+  // The sort field is a single key path like a `sortable_fields` key, where `slug` is the entry
+  // slug. An unknown field leaves every entry without a value, so the options aren’t sorted. The
+  // option is ignored for a referenced file, which is reported separately
+  const sortField = isObject(sortBy) ? sortBy.field : undefined;
+
+  if (
+    !fileName &&
+    typeof sortField === 'string' &&
+    sortField &&
+    !isNonFieldSortKey(sortField, { canonicalSlugKey, orderFieldKey }) &&
+    !hasField(fields, sortField)
+  ) {
+    addMessage({
+      strKey: 'relation_field_invalid_sort_field',
+      context,
+      collectors,
+      values: { field: sortField },
     });
   }
 
@@ -179,17 +190,86 @@ const checkFieldReferences = ({ fieldConfig, fields, canonicalSlugKey, context, 
 };
 
 /**
+ * Validate the `value_field` option of a Relation field referring to an entry collection that
+ * stores all the entries in one file. The slug of such an entry is its position in the array, which
+ * changes when the entries are reordered or one is deleted, so a stored reference would silently
+ * point to another entry. The value has to come from a field instead.
+ * @param {object} args Arguments.
+ * @param {RelationField} args.fieldConfig Relation field configuration.
+ * @param {ConfigParserContext} args.context Context.
+ * @param {ConfigParserCollectors} args.collectors Collectors.
+ */
+const checkArrayFileValueField = ({ fieldConfig, context, collectors }) => {
+  const { collection, value_field: valueField = '{{slug}}' } = fieldConfig;
+
+  if (hasSlugTag(valueField)) {
+    addMessage({
+      strKey: 'relation_field_array_file_slug',
+      context,
+      collectors,
+      values: { collection },
+    });
+  }
+};
+
+/**
+ * Validate a Relation field in an entry collection that stores all the entries in one file, which
+ * can’t refer to a collection with Editorial Workflow. Renaming or deleting an entry there updates
+ * the references to it in the same pull request, but the file can only be written as a whole on
+ * the configured branch, so the pull request would replace the file with the one entry holding the
+ * reference.
+ * @param {object} args Arguments.
+ * @param {Collection | CollectionDivider | InternalSingletonCollection} args.collection Referenced
+ * collection.
+ * @param {ConfigParserContext} args.context Context.
+ * @param {ConfigParserCollectors} args.collectors Collectors.
+ */
+const checkArrayFileWorkflowRelation = ({ collection, context, collectors }) => {
+  const { cmsConfig, collection: parentCollection } = context;
+
+  if (
+    !parentCollection ||
+    !('file' in parentCollection) ||
+    typeof parentCollection.file !== 'string' ||
+    // A file/singleton collection’s entry can’t be renamed or deleted
+    'divider' in collection ||
+    'files' in collection ||
+    !isWorkflowMode(getPublishMode({ cmsConfig, collection }))
+  ) {
+    return;
+  }
+
+  addMessage({
+    strKey: 'relation_field_array_file_workflow',
+    context,
+    collectors,
+    values: { collection: collection.name },
+  });
+};
+
+/**
  * Parse and validate a Relation field configuration.
  * @param {FieldParserArgs} args Arguments.
  */
 export const parseRelationFieldConfig = (args) => {
   const { config, context, collectors } = args;
   const fieldConfig = /** @type {RelationField} */ (config);
-  const { collection: collectionName, file: fileName } = fieldConfig;
+
+  const {
+    collection: collectionName,
+    file: fileName,
+    default: defaultValue,
+    multiple,
+  } = fieldConfig;
+
   const { cmsConfig } = context;
 
+  // Whether the default matches an entry can only be known once the entries are loaded, but its
+  // shape is known here
+  checkMultipleDefault({ defaultValue, multiple, context, collectors });
+
   const collection =
-    collectionName === '_singletons'
+    collectionName === SINGLETONS_COLLECTION_NAME
       ? /** @type {InternalSingletonCollection} */ ({
           name: collectionName,
           files: cmsConfig?.singletons,
@@ -231,12 +311,33 @@ export const parseRelationFieldConfig = (args) => {
     }
 
     canonicalSlugKey = getCanonicalSlugKey({ cmsConfig, collection, file });
+
+    // A value of the wrong type is reported against the JSON schema
+    if (
+      'file' in collection &&
+      typeof collection.file === 'string' &&
+      (fieldConfig.value_field === undefined || typeof fieldConfig.value_field === 'string')
+    ) {
+      checkArrayFileValueField({ fieldConfig, context, collectors });
+    }
+
+    checkArrayFileWorkflowRelation({ collection, context, collectors });
   } else {
     addMessage({
       strKey: 'relation_field_invalid_collection',
       context,
       collectors,
       values: { collection: collectionName },
+    });
+  }
+
+  // The options taken from a list in a single file follow the order of the list items
+  if (fileName && fieldConfig.sort_by !== undefined) {
+    addMessage({
+      type: 'warning',
+      strKey: 'relation_field_sort_by_file_ignored',
+      context,
+      collectors,
     });
   }
 
@@ -252,6 +353,7 @@ export const parseRelationFieldConfig = (args) => {
       fieldConfig,
       fields: targetFields,
       canonicalSlugKey,
+      orderFieldKey: getOrderFieldKey(collection),
       context,
       collectors,
     });

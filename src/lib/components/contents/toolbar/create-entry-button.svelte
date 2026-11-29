@@ -9,7 +9,7 @@
   import { getIndexFile } from '$lib/services/contents/collection/entries/index-file';
   import { getMetaPathConfig, isNestedCollection, nestedFilterPath } from '$lib/services/contents/collection/nested';
   import { collectionState } from '$lib/services/contents/collection/view';
-  import { encodeFilePath } from '$lib/services/utils/file';
+  import { getNewEntryPath } from '$lib/services/contents/editor/route';
 
   /**
    * @typedef {object} Props
@@ -19,13 +19,7 @@
    */
 
   /** @type {Props} */
-  let {
-    /* eslint-disable prefer-const */
-    collectionName,
-    label = undefined,
-    keyShortcuts = undefined,
-    /* eslint-enable prefer-const */
-  } = $props();
+  let { collectionName, label = undefined, keyShortcuts = undefined } = $props();
 
   /* v8 ignore start -- only rendered while a collection is selected, once the locale is loaded */
   const hasOptions = $derived(
@@ -49,20 +43,27 @@
    */
   const openEditor = (index = false) => {
     // Start a new entry in the folder the user is browsing, which the path editor picks up
-    const path =
-      !index &&
-      selectedCollection.current &&
-      nestedFilterPath.current
-        ? `?path=${encodeFilePath(nestedFilterPath.current)}`
-        : '';
+    const dirPath =
+      !index && selectedCollection.current && nestedFilterPath.current
+        ? nestedFilterPath.current
+        : undefined;
 
-    goto(`/collections/${collectionName}/new${path}`, {
+    goto(getNewEntryPath(collectionName, { dirPath }), {
       state: { index },
       transitionType: 'forwards',
     });
   };
 </script>
 
+{#snippet optionMenu()}
+  <Menu>
+    <MenuItem label={_('entry')} onclick={() => openEditor()} />
+    <MenuItem label={indexFileLabel} onclick={() => openEditor(true)} />
+  </Menu>
+{/snippet}
+
+<!-- A plain `Button` opens a popup on click whenever it’s given one, even an empty one, which
+would take the focus and make the content editor inert while it closes -->
 <ButtonComponent
   variant="primary"
   iconic={!label}
@@ -71,16 +72,9 @@
   aria-label={_('create_new_entry')}
   {keyShortcuts}
   onclick={() => openEditor()}
+  popup={hasOptions ? optionMenu : undefined}
 >
   {#snippet startIcon()}
     <Icon name="edit" />
-  {/snippet}
-  {#snippet popup()}
-    {#if hasOptions}
-      <Menu>
-        <MenuItem label={_('entry')} onclick={() => openEditor()} />
-        <MenuItem label={indexFileLabel} onclick={() => openEditor(true)} />
-      </Menu>
-    {/if}
   {/snippet}
 </ButtonComponent>

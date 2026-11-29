@@ -1,4 +1,3 @@
-import { sleep } from '@sveltia/utils/misc';
 import { beforeAll, beforeEach, describe, expect, test } from 'vitest';
 import { page } from 'vitest/browser';
 import { render } from 'vitest-browser-svelte';
@@ -79,9 +78,7 @@ describe('PrimarySidebar', () => {
 
   test('navigates to a collection', async () => {
     await render(PrimarySidebar, {});
-    // A Sveltia UI tree starts handling clicks 100 ms after it’s mounted
-    await sleep(150);
-    await page.getByRole('treeitem', { name: 'Posts' }).click();
+    await page.getByRole('treeitem', { name: /^Posts/ }).click();
 
     await expect.poll(() => window.location.hash).toBe('#/collections/posts');
   });
@@ -94,6 +91,10 @@ describe('PrimarySidebar', () => {
 
     expect(container.querySelector('h2')).toHaveTextContent('Contents');
     await expect.element(page.getByRole('searchbox')).toBeVisible();
+    // The sidebar is a page of its own, without the collection it would control
+    await expect
+      .element(page.getByRole('tree', { name: 'Collection List' }))
+      .not.toHaveAttribute('aria-controls');
   });
 
   test('searches from the small-screen search bar', async () => {
@@ -119,14 +120,13 @@ describe('PrimarySidebar', () => {
       await render(PrimarySidebar, {});
 
       const tree = page.getByRole('tree', { name: 'Collection List' });
-      const item = tree.getByRole('treeitem', { name: 'Files' });
+      const item = tree.getByRole('treeitem', { name: /^Files/ });
 
       await expect.element(item).toHaveTextContent('bookmark_manager Files 2');
-      expect(item.element().querySelector('.count')).toHaveAttribute('aria-label', '(2 entries)');
+      expect(item.element().querySelector('.count')).toHaveAttribute('aria-label', '2 entries');
       expect(tree.element().querySelectorAll('[role="separator"]')).toHaveLength(0);
       expect(tree.getByRole('treeitem').elements()).toHaveLength(1);
 
-      await sleep(150);
       await item.click();
       await expect.poll(() => window.location.hash).toBe('#/collections/_singletons');
     } finally {
@@ -144,6 +144,40 @@ describe('PrimarySidebar', () => {
 
       await expect.element(tree).toBeInTheDocument();
       expect(tree.getByRole('treeitem').elements()).toHaveLength(0);
+    } finally {
+      await initTestConfig(config);
+    }
+  });
+
+  test('drops the chevron space when no collection is nested', async () => {
+    await render(PrimarySidebar, {});
+
+    const tree = page.getByRole('tree', { name: 'Collection List' });
+
+    await expect.element(tree).toHaveClass('flat');
+  });
+
+  test('keeps the chevron space when a collection is nested', async () => {
+    await initTestConfig({
+      collections: [
+        { divider: true },
+        {
+          name: 'pages',
+          label: 'Pages',
+          folder: 'content/pages',
+          nested: { depth: 3 },
+          fields: [{ name: 'title', widget: 'string' }],
+        },
+      ],
+    });
+
+    try {
+      await render(PrimarySidebar, {});
+
+      const tree = page.getByRole('tree', { name: 'Collection List' });
+
+      await expect.element(tree).toBeInTheDocument();
+      expect(tree.element()).not.toHaveClass('flat');
     } finally {
       await initTestConfig(config);
     }

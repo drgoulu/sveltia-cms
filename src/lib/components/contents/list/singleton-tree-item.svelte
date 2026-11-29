@@ -3,6 +3,8 @@
   import { Icon, TreeItem } from '@sveltia/ui';
 
   import { announcedPageStatus, goto } from '$lib/services/app/navigation';
+  import { SINGLETONS_COLLECTION_NAME } from '$lib/services/contents/collection/constants';
+  import { getEntryEditorPath } from '$lib/services/contents/editor/route';
 
   /**
    * @import { CollectionFile } from '$lib/types/public';
@@ -14,11 +16,7 @@
    */
 
   /** @type {Props} */
-  let {
-    /* eslint-disable prefer-const */
-    file,
-    /* eslint-enable prefer-const */
-  } = $props();
+  let { file } = $props();
 
   const { name, icon } = $derived(file);
   const label = $derived(file.label || name);
@@ -41,7 +39,9 @@
       });
     }}
     onclick={() => {
-      goto(`/collections/_singletons/entries/${name}`, { transitionType: 'forwards' });
+      goto(getEntryEditorPath(SINGLETONS_COLLECTION_NAME, name), {
+        transitionType: 'forwards',
+      });
       // Reset the selected state and remove the focused class from the option
       // @todo Handle this in Sveltia UI
       selected = false;

@@ -1,4 +1,3 @@
-import { sleep } from '@sveltia/utils/misc';
 import { describe, expect, test, vi } from 'vitest';
 import { page } from 'vitest/browser';
 import { render } from 'vitest-browser-svelte';
@@ -17,15 +16,14 @@ describe('CopyMenu', () => {
   test('runs the copy action and confirms it', async () => {
     await render(CopyMenu, { items, count: 2 });
     await page.getByRole('button', { name: 'Copy' }).click();
-    await sleep(150);
 
     await expect.element(page.getByRole('menuitem', { name: 'File Data' })).toBeDisabled();
     await page.getByRole('menuitem', { name: 'Public URL' }).click();
 
     expect(items[0].copy).toHaveBeenCalledOnce();
     await expect
-      .element(page.getByRole('alert'))
-      .toHaveTextContent('check_circle 2 URLs copied to clipboard.');
+      .element(page.getByRole('status'))
+      .toHaveTextContent('check_circle Success 2 URLs copied to clipboard.');
     await waitForToastsToHide();
   });
 
@@ -43,12 +41,11 @@ describe('CopyMenu', () => {
       count: 1,
     });
     await page.getByRole('button', { name: 'Copy' }).click();
-    await sleep(150);
     await page.getByRole('menuitem', { name: 'Public URL' }).click();
 
     await expect
       .element(page.getByRole('alert'))
-      .toHaveTextContent('error Couldn’t copy to clipboard.');
+      .toHaveTextContent('error Error Couldn’t copy to clipboard.');
   });
 
   test('is disabled without any selected assets', async () => {

@@ -1,8 +1,10 @@
 import { describe, expect, test, vi } from 'vitest';
 import { page } from 'vitest/browser';
 
+import { previews } from '$lib/components/contents/details/fields';
 import { customFieldTypeRegistry } from '$lib/services/api/registries';
 import { highlightEditorField } from '$lib/services/contents/editor/fields';
+import { initTestConfig } from '$lib/test/config';
 import { createMockDraft, renderWithDraft } from '$lib/test/draft';
 
 import FieldPreview from './field-preview.svelte';
@@ -51,7 +53,37 @@ const renderPreview = async ({
   return container;
 };
 
+/**
+ * Component that throws while it’s rendered, standing in for a field editor or preview with a bug.
+ * @throws {TypeError} Always.
+ */
+const BrokenComponent = () => {
+  throw new TypeError('boom');
+};
+
 describe('FieldPreview', () => {
+  test('shows a message in place of a preview that fails, keeping the label', async () => {
+    const { string } = previews;
+    const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    previews.string = /** @type {any} */ (BrokenComponent);
+
+    try {
+      const container = await renderPreview({
+        fieldConfig: { name: 'title', widget: 'string', label: 'Title' },
+        values: { title: 'Hello' },
+      });
+
+      await expect
+        .element(page.getByRole('alert'))
+        .toMatchTextContent(/this field can’t be displayed\. .*boom/);
+      expect(container.querySelector('h4')).toHaveTextContent('Title');
+    } finally {
+      previews.string = string;
+      consoleErrorSpy.mockRestore();
+    }
+  });
+
   test('renders the preview for the field type under its label', async () => {
     const container = await renderPreview({
       fieldConfig: { name: 'title', widget: 'string', label: 'Title' },
@@ -64,6 +96,39 @@ describe('FieldPreview', () => {
     expect(section).toHaveAttribute('data-key-path', 'title');
     expect(section?.querySelector('h4')).toHaveTextContent('Title');
     expect(section?.querySelector('p')).toHaveTextContent('Hello');
+  });
+
+  test('makes an image or an embedded video full-width on a small screen', async () => {
+    // The default viewport of the component tests
+    await page.viewport(414, 896);
+
+    const container = await renderPreview({
+      fieldConfig: { name: 'title', widget: 'string' },
+      values: { title: 'Hello' },
+    });
+
+    const section = /** @type {HTMLElement} */ (container.querySelector('section'));
+
+    container.setAttribute('role', 'document');
+    container.style.setProperty('--entry-preview-padding-inline', '16px');
+    section.insertAdjacentHTML('beforeend', '<p id="image"><img alt=""></p>');
+    section.insertAdjacentHTML('beforeend', '<p id="video"><iframe title="Video"></iframe></p>');
+
+    /**
+     * Get the inline margins of an element in the section.
+     * @param {string} selector Selector.
+     * @returns {string[]} Margins.
+     */
+    const getMargins = (selector) => {
+      const style = getComputedStyle(/** @type {Element} */ (section.querySelector(selector)));
+
+      return [style.marginInlineStart, style.marginInlineEnd];
+    };
+
+    expect(getMargins('#image')).toEqual(['-16px', '-16px']);
+    expect(getMargins('#video')).toEqual(['-16px', '-16px']);
+    // A paragraph of text keeps the padding
+    expect(getMargins('p:not([id])')).not.toEqual(['-16px', '-16px']);
   });
 
   test('falls back to the field name as the label, or hides it', async () => {
@@ -80,6 +145,23 @@ describe('FieldPreview', () => {
         })
       ).querySelector('h4'),
     ).toBeNull();
+  });
+
+  test('shows the label in the locale of the pane', async () => {
+    const container = await renderPreview({
+      fieldConfig: {
+        name: 'title',
+        widget: 'string',
+        i18n: true,
+        label: 'Title',
+        label_localized: { ja: 'タイトル' },
+      },
+      values: { title: 'Hello' },
+      locale: 'ja',
+      i18nEnabled: true,
+    });
+
+    expect(container.querySelector('h4')).toHaveTextContent('タイトル');
   });
 
   test('passes the items of a multi-value field', async () => {
@@ -101,6 +183,23 @@ describe('FieldPreview', () => {
     ).toHaveLength(0);
   });
 
+  test('renders nothing without a field configuration', async () => {
+    const { container } = await renderWithDraft(FieldPreview, {
+      draft: createMockDraft({
+        fields: [{ name: 'title', widget: 'string' }],
+        values: { en: { title: 'Hello' } },
+      }),
+      props: {
+        locale: 'en',
+        keyPath: 'missing',
+        typedKeyPath: 'missing',
+        fieldConfig: /** @type {any} */ (undefined),
+      },
+    });
+
+    expect(container.querySelector('section')).toBeNull();
+  });
+
   test('renders a non-translatable field in the default locale only', async () => {
     /** @type {Field} */
     const fieldConfig = { name: 'title', widget: 'string', i18n: false };
@@ -120,6 +219,48 @@ describe('FieldPreview', () => {
         })
       ).children,
     ).toHaveLength(1);
+  });
+
+  test('renders a subfield duplicated along with its ancestor in another locale', async () => {
+    /** @type {Field} */
+    const venueField = {
+      name: 'venue',
+      widget: 'object',
+      i18n: 'duplicate',
+      fields: [{ name: 'name', widget: 'string', label: 'Name' }],
+    };
+
+    // The ancestors of a subfield are looked up in the configuration
+    await initTestConfig({
+      i18n: { structure: 'multiple_files', locales: ['en', 'ja'], default_locale: 'en' },
+      collections: [
+        {
+          name: 'posts',
+          label: 'Posts',
+          folder: 'content/posts',
+          i18n: true,
+          fields: [venueField],
+        },
+      ],
+    });
+
+    const { container } = await renderWithDraft(FieldPreview, {
+      draft: createMockDraft({
+        fields: [venueField],
+        i18n: { i18nEnabled: true, defaultLocale: 'en', allLocales: ['en', 'ja'] },
+        values: { en: { 'venue.name': 'Hall' }, ja: { 'venue.name': 'Hall' } },
+      }),
+      props: {
+        locale: 'ja',
+        keyPath: 'venue.name',
+        typedKeyPath: 'venue.name',
+        fieldConfig: /** @type {any} */ (venueField).fields[0],
+      },
+    });
+
+    // Like the editor, which shows it read-only, rather than leaving the Object field empty
+    expect(container.children).toHaveLength(1);
+    await expect.element(page.getByText('Hall')).toBeVisible();
   });
 
   test('highlights the editor field when activated', async () => {
@@ -151,6 +292,53 @@ describe('FieldPreview', () => {
     expect(highlightEditorField).toHaveBeenCalledOnce();
   });
 
+  test('leaves selected text alone instead of highlighting the editor field', async () => {
+    const container = await renderPreview({
+      fieldConfig: { name: 'title', widget: 'string' },
+      values: { title: 'Hello world' },
+    });
+
+    const section = /** @type {HTMLElement} */ (container.querySelector('section'));
+    const label = /** @type {HTMLElement} */ (section.querySelector('h4'));
+    const text = /** @type {Text} */ (page.getByText('Hello world').element().firstChild);
+    const selection = /** @type {Selection} */ (window.getSelection());
+
+    /**
+     * Press the mouse button on an element and release it, selecting text in between if a range
+     * is given, as the browser does.
+     * @param {HTMLElement} element Element.
+     * @param {[number, number]} [range] Start and end offsets of the text to select.
+     */
+    const click = (element, range) => {
+      element.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, view: window }));
+
+      if (range) {
+        selection.setBaseAndExtent(text, range[0], text, range[1]);
+      }
+
+      element.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1, view: window }));
+    };
+
+    try {
+      // A drag to select text
+      click(section, [0, 5]);
+
+      expect(highlightEditorField).not.toHaveBeenCalled();
+      expect(selection.toString()).toBe('Hello');
+
+      // A click on the non-selectable label or the space around the text keeps the selection, but
+      // still highlights the field
+      click(label);
+      click(section);
+
+      expect(highlightEditorField).toHaveBeenCalledTimes(2);
+      expect(highlightEditorField).toHaveBeenCalledWith({ locale: 'en', keyPath: 'title' });
+      expect(selection.toString()).toBe('Hello');
+    } finally {
+      selection.removeAllRanges();
+    }
+  });
+
   test('renders a custom field type with its own preview', async () => {
     const preview = vi.fn(({ value }) => `Custom: ${value}`);
 
@@ -162,7 +350,7 @@ describe('FieldPreview', () => {
         values: { stars: 5 },
       });
 
-      await vi.waitFor(() => expect(container).toHaveTextContent('stars Custom: 5'));
+      await expect.poll(() => container.textContent?.trim()).toMatch(/^stars\s*Custom: 5$/);
 
       // A custom field type without a preview shows nothing
       customFieldTypeRegistry.set('rating', /** @type {any} */ ({}));

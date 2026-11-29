@@ -1,5 +1,6 @@
 import { render } from 'vitest-browser-svelte';
 
+import { STATIC_DRAFT_KEYS } from '$lib/services/contents/draft';
 import {
   createEntryDraftMountContext,
   EntryDraftState,
@@ -69,6 +70,7 @@ export const createMockDraft = ({
       isNew: true,
       isIndexFile: false,
       canPreview: true,
+      canShowSecondPane: true,
       collectionName,
       collection,
       fields,
@@ -87,8 +89,11 @@ export const createMockDraft = ({
       expanderStates: { _: {} },
       slugEditor: {},
       interacted: false,
+      pendingEntries: [],
       ...draft,
     }),
+    // Match what `buildDraft()` ships, so a component test renders the draft shape the app builds
+    STATIC_DRAFT_KEYS,
   );
 };
 

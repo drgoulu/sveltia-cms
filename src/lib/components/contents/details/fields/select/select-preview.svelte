@@ -2,7 +2,7 @@
   @component
   Implement the preview for a Select field.
   @see https://decapcms.org/docs/widgets/#Select
-  @see https://sveltiacms.app/en/docs/fields/select
+  @see https://sveltiacms.app/docs/fields/select
 -->
 <script>
   import { getPreviewLabels } from '$lib/services/contents/fields/select/helpers';
@@ -20,13 +20,7 @@
    */
 
   /** @type {FieldPreviewProps & Props} */
-  let {
-    /* eslint-disable prefer-const */
-    locale,
-    fieldConfig,
-    currentValue,
-    /* eslint-enable prefer-const */
-  } = $props();
+  let { locale, fieldConfig, currentValue } = $props();
 
   const listFormatter = $derived(getListFormatter(locale));
   const labels = $derived(getPreviewLabels({ fieldConfig, currentValue }));

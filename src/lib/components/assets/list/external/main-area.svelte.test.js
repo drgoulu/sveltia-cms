@@ -4,9 +4,14 @@ import { render } from 'vitest-browser-svelte';
 
 import {
   externalAssets,
+  externalAssetsTruncated,
+  externalFolders,
   focusedExternalAsset,
+  focusedExternalSubfolder,
   selectedCloudService,
   selectedExternalAssets,
+  selectedExternalDirPath,
+  showNewExternalFolderDialog,
 } from '$lib/services/assets/external';
 import { externalAssetsToast, uploadingExternalAssets } from '$lib/services/assets/external/data';
 import { currentView } from '$lib/services/assets/view/settings';
@@ -36,10 +41,15 @@ describe('MainArea', () => {
     env.isLargeScreen = true;
     currentView.current = { type: 'grid', showInfo: true };
     externalAssets.current = [...assets];
+    externalFolders.current = [];
+    selectedExternalDirPath.current = '';
     focusedExternalAsset.current = undefined;
+    focusedExternalSubfolder.current = undefined;
+    showNewExternalFolderDialog.current = false;
     selectedExternalAssets.current = [];
     uploadingExternalAssets.current = { files: [] };
     externalAssetsToast.current = { show: false, status: 'info', message: '' };
+    externalAssetsTruncated.current = false;
   });
 
   test('lays out the toolbars, list and info pane', async () => {
@@ -47,7 +57,7 @@ describe('MainArea', () => {
 
     await render(MainArea);
 
-    const area = page.getByRole('group', { name: '“\u2068Test Cloud\u2069” Asset Folder' });
+    const area = page.getByRole('main', { name: '\u2068Test Cloud\u2069 Asset Folder' });
 
     await expect.element(area).toHaveAttribute('id', 'assets-container');
     await expect.element(area.getByRole('grid', { name: 'Assets' })).toBeInTheDocument();
@@ -63,6 +73,28 @@ describe('MainArea', () => {
         area.getByRole('group', { name: 'Asset Info' }).getByRole('heading', { name: 'Kind' }),
       )
       .toBeInTheDocument();
+  });
+
+  test('describes the folder in the info pane and offers the folder dialogs', async () => {
+    selectedCloudService.current = createMockCloudService({
+      browse: vi.fn(),
+      createFolder: vi.fn(),
+    });
+    selectedExternalDirPath.current = 'images';
+
+    await render(MainArea);
+
+    const area = page.getByRole('main', { name: '\u2068Test Cloud\u2069 Asset Folder' });
+    const info = area.getByRole('group', { name: 'Asset Info' });
+
+    // The folder being browsed is described while no asset is focused
+    await expect.element(info).toMatchTextContent('Folder images Folder Path /images');
+
+    focusedExternalSubfolder.current = { name: '2024', path: 'images/2024' };
+    await expect.element(info).toMatchTextContent('Folder 2024 Folder Path /images/2024');
+
+    showNewExternalFolderDialog.current = true;
+    await expect.element(page.getByRole('dialog', { name: 'New Folder' })).toBeInTheDocument();
   });
 
   test('uploads the files handed over, reporting the rejected ones', async () => {
@@ -121,7 +153,7 @@ describe('MainArea', () => {
       .poll(() =>
         document.querySelector('.sui.alert.error')?.textContent?.replace(/\s+/g, ' ').trim(),
       )
-      .toBe('error Upload failed.');
+      .toBe('error Error Upload failed.');
     // The toast goes away on its own, resetting the state
     await waitForToastsToHide();
     expect(externalAssetsToast.current.show).toBe(false);
@@ -134,5 +166,21 @@ describe('MainArea', () => {
     await render(MainArea);
 
     expect(page.getByRole('toolbar', { name: 'Asset List' }).elements()).toHaveLength(0);
+  });
+
+  test('tells the user when some files are left out of the list', async () => {
+    selectedCloudService.current = createMockCloudService();
+
+    await render(MainArea);
+
+    const notice = page.getByRole('alert').filter({ hasText: 'too many files' });
+
+    expect(notice.elements()).toHaveLength(0);
+    externalAssetsTruncated.current = true;
+    await expect
+      .element(notice)
+      .toMatchTextContent(
+        'There are too many files on the service to list them all, so some of them are left out.',
+      );
   });
 });

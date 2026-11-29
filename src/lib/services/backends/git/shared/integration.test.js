@@ -10,6 +10,10 @@ vi.mock('$lib/services/backends', () => ({
   backend: { current: undefined },
 }));
 
+vi.mock('$lib/services/backends/git/shared/commits', () => ({
+  isDeployingCommit: vi.fn(() => true),
+}));
+
 describe('git/shared/integration', () => {
   /** @type {{ current: any }} */
   let cmsConfig;
@@ -61,7 +65,7 @@ describe('git/shared/integration', () => {
       expect(skipCIConfigured.current).toBe(false);
     });
 
-    it('should return false when neither skip_ci nor automatic_deployments is set', async () => {
+    it('should return false when skip_ci is not set', async () => {
       const { skipCIConfigured } = await import('./integration');
 
       cmsConfig.current = { backend: { name: 'github', repo: 'test/repo' } };
@@ -86,44 +90,6 @@ describe('git/shared/integration', () => {
 
       cmsConfig.current = {
         backend: { name: 'github', repo: 'test/repo', skip_ci: false },
-      };
-      backend.current = { isGit: true };
-
-      expect(skipCIConfigured.current).toBe(true);
-    });
-
-    it('should return true when automatic_deployments is explicitly set to true', async () => {
-      const { skipCIConfigured } = await import('./integration');
-
-      cmsConfig.current = {
-        backend: { name: 'github', repo: 'test/repo', automatic_deployments: true },
-      };
-      backend.current = { isGit: true };
-
-      expect(skipCIConfigured.current).toBe(true);
-    });
-
-    it('should return true when automatic_deployments is explicitly set to false', async () => {
-      const { skipCIConfigured } = await import('./integration');
-
-      cmsConfig.current = {
-        backend: { name: 'github', repo: 'test/repo', automatic_deployments: false },
-      };
-      backend.current = { isGit: true };
-
-      expect(skipCIConfigured.current).toBe(true);
-    });
-
-    it('should return true when both skip_ci and automatic_deployments are set', async () => {
-      const { skipCIConfigured } = await import('./integration');
-
-      cmsConfig.current = {
-        backend: {
-          name: 'github',
-          repo: 'test/repo',
-          skip_ci: true,
-          automatic_deployments: false,
-        },
       };
       backend.current = { isGit: true };
 
@@ -159,7 +125,7 @@ describe('git/shared/integration', () => {
       expect(skipCIEnabled.current).toBe(false);
     });
 
-    it('should return false when neither skip_ci nor automatic_deployments is set', async () => {
+    it('should return false when skip_ci is not set', async () => {
       const { skipCIEnabled } = await import('./integration');
 
       cmsConfig.current = { backend: { name: 'github', repo: 'test/repo' } };
@@ -190,60 +156,6 @@ describe('git/shared/integration', () => {
       expect(skipCIEnabled.current).toBe(false);
     });
 
-    it('should return true when automatic_deployments is false', async () => {
-      const { skipCIEnabled } = await import('./integration');
-
-      cmsConfig.current = {
-        backend: { name: 'github', repo: 'test/repo', automatic_deployments: false },
-      };
-      backend.current = { isGit: true };
-
-      expect(skipCIEnabled.current).toBe(true);
-    });
-
-    it('should return false when automatic_deployments is true', async () => {
-      const { skipCIEnabled } = await import('./integration');
-
-      cmsConfig.current = {
-        backend: { name: 'github', repo: 'test/repo', automatic_deployments: true },
-      };
-      backend.current = { isGit: true };
-
-      expect(skipCIEnabled.current).toBe(false);
-    });
-
-    it('should return true when skip_ci is true and automatic_deployments is true', async () => {
-      const { skipCIEnabled } = await import('./integration');
-
-      cmsConfig.current = {
-        backend: {
-          name: 'github',
-          repo: 'test/repo',
-          skip_ci: true,
-          automatic_deployments: true,
-        },
-      };
-      backend.current = { isGit: true };
-
-      expect(skipCIEnabled.current).toBe(true);
-    });
-
-    it('should return true when skip_ci is true and automatic_deployments is false', async () => {
-      const { skipCIEnabled } = await import('./integration');
-
-      cmsConfig.current = {
-        backend: {
-          name: 'github',
-          repo: 'test/repo',
-          skip_ci: true,
-          automatic_deployments: false,
-        },
-      };
-      backend.current = { isGit: true };
-
-      expect(skipCIEnabled.current).toBe(true);
-    });
-
     it('should update when dependencies change', async () => {
       const { skipCIEnabled } = await import('./integration');
 
@@ -263,12 +175,26 @@ describe('git/shared/integration', () => {
         backend: { name: 'github', repo: 'test/repo', skip_ci: false },
       };
       expect(skipCIEnabled.current).toBe(false);
+    });
+  });
 
-      // Disable automatic_deployments (should enable skip CI)
-      cmsConfig.current = {
-        backend: { name: 'github', repo: 'test/repo', automatic_deployments: false },
-      };
-      expect(skipCIEnabled.current).toBe(true);
+  describe('isPublishingCommit', () => {
+    it('should only report a deploying commit when skipping CI is configured', async () => {
+      const { isDeployingCommit } = await import('$lib/services/backends/git/shared/commits');
+      const { isPublishingCommit } = await import('./integration');
+      const options = { commitType: 'update' };
+
+      // Every commit is published without the option, so it isn’t said each time
+      cmsConfig.current = { backend: { name: 'github', repo: 'test/repo' } };
+      backend.current = { isGit: true };
+      expect(isPublishingCommit(options)).toBe(false);
+
+      cmsConfig.current = { backend: { name: 'github', repo: 'test/repo', skip_ci: false } };
+      expect(isPublishingCommit(options)).toBe(true);
+      expect(isDeployingCommit).toHaveBeenCalledWith(options);
+
+      vi.mocked(isDeployingCommit).mockReturnValueOnce(false);
+      expect(isPublishingCommit(options)).toBe(false);
     });
   });
 });

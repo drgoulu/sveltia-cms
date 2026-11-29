@@ -1,15 +1,17 @@
 import { DATE_TIME_FIELDS, UUID_TYPES } from '$lib/services/common/template/constants';
 import { checkFieldReferences } from '$lib/services/config/parser/utils/references';
+import { getConfiguredSlugTemplate } from '$lib/services/contents/collection/slug';
 
 /**
  * @import { ConfigParserCollectors, ConfigParserContext } from '$lib/types/private';
- * @import { EntryCollection } from '$lib/types/public';
+ * @import { EntryCollection, Field } from '$lib/types/public';
  */
 
 /**
  * Template tags a slug or path template can use that don’t refer to a field: the date and time of
  * creation, a random ID, and the slug of the entry itself, which `{{slug}}` derives from the
- * identifier field and `{{fields._slug}}` reads from the slug editor.
+ * identifier field. The `{{fields._slug}}` tag, which read the slug editor before Sveltia CMS 5.0,
+ * is reported as removed on its own in a slug template, so it’s not reported as an unknown field.
  * @type {string[]}
  */
 const SLUG_SPECIAL_TAGS = [
@@ -26,7 +28,7 @@ const SLUG_SPECIAL_TAGS = [
  * entry’s summary whether or not a `title` field is defined.
  * @type {string[]}
  */
-const SUMMARY_SPECIAL_TAGS = [
+export const SUMMARY_SPECIAL_TAGS = [
   'slug',
   'locales',
   'dirname',
@@ -37,6 +39,30 @@ const SUMMARY_SPECIAL_TAGS = [
   'title',
   'fields.title',
 ];
+
+/**
+ * Check the `summary` option of an entry collection, a collection file or an index file against
+ * the fields it can refer to. Nothing is checked without fields, which is reported separately.
+ * @param {object} args Arguments.
+ * @param {any} args.template The `summary` option value.
+ * @param {Field[] | undefined} args.fields Fields the template can refer to.
+ * @param {ConfigParserContext} args.context Context.
+ * @param {ConfigParserCollectors} args.collectors Collectors.
+ */
+export const checkSummaryTemplate = ({ template, fields, context, collectors }) => {
+  if (!fields?.length) {
+    return;
+  }
+
+  checkFieldReferences({
+    option: 'summary',
+    template,
+    specialTags: SUMMARY_SPECIAL_TAGS,
+    fields,
+    context,
+    collectors,
+  });
+};
 
 /**
  * Check the templates of an entry collection that refer to its fields: the `slug`, `path` and
@@ -53,7 +79,7 @@ const SUMMARY_SPECIAL_TAGS = [
  * @param {ConfigParserCollectors} args.collectors Collectors.
  */
 export const checkCollectionTemplates = ({ collection, context, collectors }) => {
-  const { fields, slug, path, summary, thumbnail } = collection;
+  const { fields, path, summary, thumbnail } = collection;
 
   // A collection without fields is reported separately
   if (!fields?.length) {
@@ -65,7 +91,7 @@ export const checkCollectionTemplates = ({ collection, context, collectors }) =>
   checkFieldReferences({
     ...args,
     option: 'slug',
-    template: slug,
+    template: getConfiguredSlugTemplate(collection),
     specialTags: SLUG_SPECIAL_TAGS,
   });
 
@@ -76,16 +102,19 @@ export const checkCollectionTemplates = ({ collection, context, collectors }) =>
     specialTags: SLUG_SPECIAL_TAGS,
   });
 
-  checkFieldReferences({
-    ...args,
-    option: 'summary',
-    template: summary,
-    specialTags: SUMMARY_SPECIAL_TAGS,
-  });
+  checkSummaryTemplate({ ...args, template: summary });
 
   // The `thumbnail` option lists key paths rather than a template; a boolean turns the thumbnails
   // on or off
   if (typeof thumbnail === 'string' || Array.isArray(thumbnail)) {
-    checkFieldReferences({ ...args, option: 'thumbnail', keyPaths: thumbnail });
+    /** @type {any[]} */ (Array.isArray(thumbnail) ? thumbnail : [thumbnail]).forEach((item) => {
+      // A path starting with a slash is a template like `preview_path`, whose bare tags may be
+      // special ones such as `{{slug}}`, so only the tags with the `fields.` prefix are checked
+      if (typeof item === 'string' && item.startsWith('/')) {
+        checkFieldReferences({ ...args, option: 'thumbnail', template: item, prefixedOnly: true });
+      } else {
+        checkFieldReferences({ ...args, option: 'thumbnail', keyPaths: item });
+      }
+    });
   }
 };

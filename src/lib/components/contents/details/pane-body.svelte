@@ -3,19 +3,16 @@
 </script>
 
 <script>
-  import { _ } from '@sveltia/i18n';
-  import { Button, EmptyState } from '@sveltia/ui';
   import { onDestroy, untrack } from 'svelte';
 
+  import DisabledLocaleState from '$lib/components/contents/details/disabled-locale-state.svelte';
   import EntryEditor from '$lib/components/contents/details/editor/entry-editor.svelte';
   import EntryPreview from '$lib/components/contents/details/preview/entry-preview.svelte';
   import { getEntryDraftContext } from '$lib/services/contents/draft/state.svelte';
-  import { toggleLocale } from '$lib/services/contents/draft/update/locale';
   import { entryEditorSettings } from '$lib/services/contents/editor/settings';
-  import { getLocaleLabel } from '$lib/services/contents/i18n';
 
   /**
-   * @import { EntryEditorPane } from '$lib/types/private';
+   * @import { EntryEditorPane, InternalLocaleCode } from '$lib/types/private';
    */
 
   /**
@@ -30,24 +27,17 @@
 
   /** @type {Props} */
   let {
-    /* eslint-disable prefer-const */
     id,
     thisPane,
     thisPaneContentArea = $bindable(),
     thatPaneContentArea = undefined,
-    /* eslint-enable prefer-const */
   } = $props();
 
   const { syncScrolling } = $derived(entryEditorSettings.current ?? {});
   const locale = $derived(thisPane.current?.locale);
   const mode = $derived(thisPane.current?.mode);
-  const hasContent = $derived(!!locale && !!entryDraft.current?.currentValues[locale]);
-  /* v8 ignore start -- only read for a disabled locale, which the pane always has */
-  const labelOptions = $derived({
-    values: { locale: locale ? (getLocaleLabel(locale) ?? locale) : '' },
-  });
-  /* v8 ignore stop */
-  const MainContent = $derived(mode === 'preview' ? EntryPreview : EntryEditor);
+  // A pane in the edit mode always has a locale
+  const editLocale = $derived(/** @type {InternalLocaleCode} */ (locale));
 
   /** @type {HTMLElement | undefined} */
   let contentArea = $state();
@@ -258,24 +248,19 @@
 <div role="none" {id} class="wrapper">
   {#if locale && entryDraft.current?.currentLocales[locale]}
     <div role="none" class="content" bind:this={contentArea}>
-      <MainContent {locale} />
+      {#if mode === 'preview'}
+        <EntryPreview
+          {locale}
+          onFrameLoad={(iframe) => {
+            setupIframe(iframe);
+          }}
+        />
+      {:else}
+        <EntryEditor {locale} />
+      {/if}
     </div>
   {:else if mode === 'edit'}
-    <EmptyState>
-      <span role="alert">
-        {_(hasContent ? 'locale_x_now_disabled' : 'locale_x_has_been_disabled', labelOptions)}
-      </span>
-      <Button
-        variant="tertiary"
-        label={_(hasContent ? 'reenable_x_locale' : 'enable_x_locale', labelOptions)}
-        onclick={() => {
-          /* v8 ignore next 3 -- the button is only offered for a disabled locale */
-          if (locale && entryDraft.current) {
-            toggleLocale({ draft: entryDraft.current, locale });
-          }
-        }}
-      />
-    </EmptyState>
+    <DisabledLocaleState locale={editLocale} />
   {/if}
 </div>
 

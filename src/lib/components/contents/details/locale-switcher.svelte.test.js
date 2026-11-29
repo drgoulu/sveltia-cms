@@ -2,6 +2,7 @@ import { sleep } from '@sveltia/utils/misc';
 import { beforeEach, describe, expect, test } from 'vitest';
 import { page } from 'vitest/browser';
 
+import { trackPendingFieldUpdate } from '$lib/services/contents/editor/pending';
 import { entryEditorSettings } from '$lib/services/contents/editor/settings';
 import { env } from '$lib/services/user/env.svelte';
 import { createRawState } from '$lib/services/utils/state.svelte';
@@ -27,6 +28,7 @@ const renderSwitcher = async ({
   thisPane = createRawState(/** @type {any} */ ({ mode: 'edit', locale: 'en' })),
   thatPane = createRawState(/** @type {any} */ ({ mode: 'preview', locale: 'en' })),
   draftProps = {},
+  previewInThisPane = false,
 } = {}) => {
   const draft = createMockDraft({
     i18n: i18nConfig,
@@ -38,7 +40,7 @@ const renderSwitcher = async ({
 
   await renderWithDraft(LocaleSwitcher, {
     draft,
-    props: { id: 'pane-1-header', thisPane, thatPane },
+    props: { id: 'pane-1-header', thisPane, thatPane, previewInThisPane },
   });
 
   return { draft, thisPane, thatPane };
@@ -64,11 +66,31 @@ describe('LocaleSwitcher', () => {
     ).toEqual(['English', 'French', 'German']);
     await expect.element(group.getByRole('radio', { name: 'English' })).toBeChecked();
 
-    await sleep(150);
     await group.getByRole('radio', { name: 'French' }).click();
     expect(thisPane.current).toEqual({ mode: 'edit', locale: 'fr' });
     // The preview pane follows
     expect(thatPane.current).toEqual({ mode: 'preview', locale: 'fr' });
+  });
+
+  test('waits for a field update in flight before switching', async () => {
+    const { thisPane } = await renderSwitcher();
+    /** @type {any} */
+    let settle;
+
+    // A rich text editor converting what was just typed in English
+    trackPendingFieldUpdate(
+      new Promise((resolve) => {
+        settle = resolve;
+      }),
+    );
+
+    await page.getByRole('radio', { name: 'French' }).click();
+    // The update would otherwise be written to the French content the pane now shows
+    await sleep(50);
+    expect(thisPane.current).toEqual({ mode: 'edit', locale: 'en' });
+
+    settle();
+    await expect.poll(() => thisPane.current).toEqual({ mode: 'edit', locale: 'fr' });
   });
 
   test('leaves out the locale edited in the other pane, offering the preview instead', async () => {
@@ -86,7 +108,6 @@ describe('LocaleSwitcher', () => {
         .map((el) => el.textContent?.trim()),
     ).toEqual(['French', 'German', 'Preview']);
 
-    await sleep(150);
     await group.getByRole('radio', { name: 'Preview' }).click();
     expect(thisPane.current).toEqual({ mode: 'preview', locale: 'en' });
   });
@@ -107,6 +128,24 @@ describe('LocaleSwitcher', () => {
     await expect.element(group.getByRole('radio', { name: 'German (error)' })).toHaveClass('error');
   });
 
+  test('lists a locale without content once the entry has been validated', async () => {
+    // Validation only covers the locales with content, so a disabled locale that has never had any
+    // has no validity
+    await renderSwitcher({
+      draftProps: {
+        currentLocales: { en: true, fr: true, de: false },
+        validities: { en: {}, fr: { title: { valid: false } } },
+      },
+    });
+
+    const group = page.getByRole('radiogroup');
+
+    await expect
+      .element(group.getByRole('radio', { name: 'German (disabled)' }))
+      .toBeInTheDocument();
+    await expect.element(group.getByRole('radio', { name: 'French (error)' })).toHaveClass('error');
+  });
+
   test('uses a drop-down on a small screen', async () => {
     env.isSmallScreen = true;
 
@@ -121,7 +160,6 @@ describe('LocaleSwitcher', () => {
     expect(select.element().closest('.sui.select')).toHaveClass('error');
 
     await select.click();
-    await sleep(150);
 
     // Every locale is listed, as the other pane is hidden on a small screen
     const options = page.getByRole('option');
@@ -154,6 +192,87 @@ describe('LocaleSwitcher', () => {
 
     await expect.element(page.getByRole('radio', { name: 'fr_CA' })).toBeVisible();
     expect(page.getByRole('radio', { checked: true }).elements()).toHaveLength(0);
+  });
+
+  test('offers the preview in place of the editor without another pane', async () => {
+    const { thisPane } = await renderSwitcher({
+      thisPane: createRawState({ mode: 'edit', locale: 'fr' }),
+      thatPane: createRawState(null),
+      previewInThisPane: true,
+    });
+
+    const group = page.getByRole('radiogroup', { name: 'Switch Locale' });
+
+    expect(
+      group
+        .getByRole('radio')
+        .elements()
+        .map((el) => el.textContent?.trim()),
+    ).toEqual(['English', 'French', 'German', 'Preview']);
+
+    // The pane previews the locale it was editing
+    await group.getByRole('radio', { name: 'Preview' }).click();
+    expect(thisPane.current).toEqual({ mode: 'preview', locale: 'fr' });
+    await expect.element(group.getByRole('radio', { name: 'Preview' })).toBeChecked();
+
+    await group.getByRole('radio', { name: 'German' }).click();
+    expect(thisPane.current).toEqual({ mode: 'edit', locale: 'de' });
+  });
+
+  test('offers no preview without another pane unless asked to', async () => {
+    // The quick-add dialog of a Relation field has nowhere to show the preview
+    await renderSwitcher({ thatPane: createRawState(null) });
+
+    await expect.element(page.getByRole('radio', { name: 'German' })).toBeVisible();
+    expect(page.getByRole('radio', { name: 'Preview' }).elements()).toHaveLength(0);
+  });
+
+  test('switches between the editor and the preview without i18n', async () => {
+    const { thisPane } = await renderSwitcher({
+      i18nConfig: {
+        i18nEnabled: false,
+        allLocales: ['_default'],
+        initialLocales: ['_default'],
+        defaultLocale: '_default',
+        structure: 'single_file',
+      },
+      thisPane: createRawState({ mode: 'edit', locale: '_default' }),
+      thatPane: createRawState(null),
+      previewInThisPane: true,
+    });
+
+    const group = page.getByRole('radiogroup', { name: 'Switch View' });
+
+    expect(
+      group
+        .getByRole('radio')
+        .elements()
+        .map((el) => el.textContent?.trim()),
+    ).toEqual(['Edit', 'Preview']);
+    await expect.element(group.getByRole('radio', { name: 'Edit' })).toBeChecked();
+
+    await group.getByRole('radio', { name: 'Preview' }).click();
+    expect(thisPane.current).toEqual({ mode: 'preview', locale: '_default' });
+
+    await group.getByRole('radio', { name: 'Edit' }).click();
+    expect(thisPane.current).toEqual({ mode: 'edit', locale: '_default' });
+  });
+
+  test('switches between the editor and the preview with a single locale', async () => {
+    await renderSwitcher({
+      i18nConfig: { ...i18n, allLocales: ['en'], initialLocales: ['en'] },
+      thatPane: createRawState(null),
+      previewInThisPane: true,
+    });
+
+    const group = page.getByRole('radiogroup', { name: 'Switch View' });
+
+    expect(
+      group
+        .getByRole('radio')
+        .elements()
+        .map((el) => el.textContent?.trim()),
+    ).toEqual(['Edit', 'Preview']);
   });
 
   test('works without another pane', async () => {

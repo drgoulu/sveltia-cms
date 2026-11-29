@@ -5,13 +5,19 @@
 
   import ItemSelector from '$lib/components/common/page-toolbar/item-selector.svelte';
   import DeleteEntriesDialog from '$lib/components/contents/shared/delete-entries-dialog.svelte';
-  import AssetResults from '$lib/components/search/asset-results.svelte';
-  import EntryResults from '$lib/components/search/entry-results.svelte';
+  import AssetResultItem from '$lib/components/search/asset-result-item.svelte';
+  import EntryResultItem from '$lib/components/search/entry-result-item.svelte';
+  import SearchResultList from '$lib/components/search/search-result-list.svelte';
   import { getListedCollections, selectedEntries } from '$lib/services/contents/collection/entries';
   import { searchMode, searchTerms } from '$lib/services/search';
+  import { assetSearchResults } from '$lib/services/search/assets';
   import { entrySearchResults } from '$lib/services/search/entries';
   import { env } from '$lib/services/user/env.svelte';
   import { openAuthoring } from '$lib/services/workflow/open-authoring';
+
+  /**
+   * @import { Asset, EntrySearchResult } from '$lib/types/private';
+   */
 
   let showDeleteDialog = $state(false);
 
@@ -68,10 +74,30 @@
   {/if}
   <div role="none" class="results">
     {#if searchMode.current === 'contents'}
-      <EntryResults />
+      <SearchResultList
+        items={entrySearchResults.current}
+        itemKey="id"
+        label={_('entries')}
+        emptyMessage={_('no_entries_found')}
+        statusMessageKey="viewing_entry_search_results"
+      >
+        {#snippet renderItem(/** @type {EntrySearchResult} */ result)}
+          <EntryResultItem {result} />
+        {/snippet}
+      </SearchResultList>
     {/if}
     {#if searchMode.current === 'assets'}
-      <AssetResults />
+      <SearchResultList
+        items={assetSearchResults.current}
+        itemKey="path"
+        label={_('assets')}
+        emptyMessage={_('no_files_found')}
+        statusMessageKey="viewing_asset_search_results"
+      >
+        {#snippet renderItem(/** @type {Asset} */ asset)}
+          <AssetResultItem {asset} />
+        {/snippet}
+      </SearchResultList>
     {/if}
   </div>
 </div>

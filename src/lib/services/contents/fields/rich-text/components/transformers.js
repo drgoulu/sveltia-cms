@@ -1,5 +1,6 @@
+import { createInlineMatcher } from '$lib/services/contents/fields/rich-text/components/inline-pattern';
 import {
-  isMultiLinePattern,
+  isInlineComponentDef,
   normalizeProps,
 } from '$lib/services/contents/fields/rich-text/components/utils';
 
@@ -10,18 +11,18 @@ import {
  * TextMatchTransformer,
  * Transformer,
  * } from '@lexical/markdown';
- * @import { EditorComponentDefinition } from '$lib/types/public';
+ * @import { ResolvedEditorComponentDefinition } from '$lib/types/private';
  */
 
 /**
  * Create a singleline/inline or multiline transformer for the given component definition.
  * @param {object} args Arguments.
- * @param {EditorComponentDefinition} args.componentDef Component definition passed with the
+ * @param {ResolvedEditorComponentDefinition} args.componentDef Component definition passed with the
  * `CMS.registerEditorComponent()` API.
  * @param {any} args.CustomNode Lexical node class implementation.
  * @returns {Transformer} Transformer.
  * @see https://decapcms.org/docs/custom-widgets/#registereditorcomponent
- * @see https://sveltiacms.app/en/docs/api/editor-components
+ * @see https://sveltiacms.app/docs/api/editor-components
  * @see https://lexical.dev/docs/packages/lexical-markdown#transformers
  * @see https://lexical.dev/docs/api/modules/lexical_markdown
  * @see https://github.com/sveltia/sveltia-cms/issues/410
@@ -33,7 +34,7 @@ import {
  * @see https://github.com/facebook/lexical/blob/main/packages/lexical-markdown/src/__tests__/unit/LexicalMarkdown.test.ts#L117-L224
  */
 export const createTransformer = ({ componentDef, CustomNode }) => {
-  const { id: componentName, pattern, fromBlock, toBlock } = componentDef;
+  const { id: componentName, pattern, fromBlock, toBlock, inlinePattern } = componentDef;
   const nonGlobalPattern = new RegExp(pattern.source, pattern.flags.replace('g', ''));
   /**
    * Get node properties from the given regex match array.
@@ -61,7 +62,7 @@ export const createTransformer = ({ componentDef, CustomNode }) => {
     return null;
   };
 
-  if (isMultiLinePattern(pattern)) {
+  if (!isInlineComponentDef(componentDef)) {
     return /** @type {MultilineElementTransformer} */ ({
       /* eslint-disable jsdoc/require-jsdoc */
       type: 'multiline-element',
@@ -79,29 +80,31 @@ export const createTransformer = ({ componentDef, CustomNode }) => {
         }
 
         const matchArray = matchString.match(nonGlobalPattern);
-        const endLineIndex = startLineIndex + matchString.split('\n').length - 1;
+        // A newline at the end of the match only ends its last line
+        const matchLines = matchString.replace(/\n$/, '').split('\n');
+        const endLineIndex = startLineIndex + matchLines.length - 1;
+
+        // The node replaces every line the match spans, so leave a match followed by any text on
+        // its last line as text, like one preceded by text on its first line, rather than drop that
+        // text, e.g. ` trailing` in `<aside>Note</aside> trailing`. The lines then round-trip as is
+        if (lines[endLineIndex].slice(/** @type {string} */ (matchLines.at(-1)).length).trim()) {
+          return null;
+        }
 
         if (!matchArray) {
           // this should not happen
           return [false, endLineIndex];
         }
 
-        // A multiline block element cannot consume lines if there is trailing non-whitespace
-        // content on the ending line; otherwise that trailing text is dropped.
-        const matchLines = matchString.split("\n");
-        const lastMatchLine = matchLines[matchLines.length - 1];
-        const endLine = lines[endLineIndex] ?? "";
-        const trailingText = endLine.slice(lastMatchLine.length).trim();
-
-        if (trailingText) {
-          return null;
-        }
-
         rootNode.append(new CustomNode(getProps(matchArray)));
 
         return [true, endLineIndex];
       },
-      replace: () => undefined,
+      // The node is created on import by `handleImportAfterStartMatch` above. `false` also makes
+      // the Markdown shortcuts skip the transformer, which would otherwise remove the first
+      // character of a line typed with a space or Enter after it, as `regExpStart` matches any
+      // character
+      replace: () => false,
       export: exportNode,
       /* eslint-enable jsdoc/require-jsdoc */
     });
@@ -111,7 +114,10 @@ export const createTransformer = ({ componentDef, CustomNode }) => {
     /* eslint-disable jsdoc/require-jsdoc */
     type: 'text-match',
     dependencies: [CustomNode],
-    importRegExp: nonGlobalPattern,
+    // A pattern-based inline component is only matched where its trigger text is found, if any
+    importRegExp: inlinePattern
+      ? createInlineMatcher(nonGlobalPattern, inlinePattern)
+      : nonGlobalPattern,
     regExp: nonGlobalPattern,
     replace: (textNode, matchArray) => {
       textNode.replace(new CustomNode(getProps(matchArray)));

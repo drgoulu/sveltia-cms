@@ -5,7 +5,11 @@ import { render } from 'vitest-browser-svelte';
 import {
   externalAssets,
   externalAssetsError,
+  externalFolders,
+  focusedExternalAsset,
+  focusedExternalSubfolder,
   selectedCloudService,
+  selectedExternalDirPath,
 } from '$lib/services/assets/external';
 import { uploadingExternalAssets } from '$lib/services/assets/external/data';
 import { currentView } from '$lib/services/assets/view/settings';
@@ -16,6 +20,7 @@ import {
 } from '$lib/services/integrations/media-libraries/cloud/cloudinary';
 import { prefs } from '$lib/services/user/prefs.svelte';
 import { createMockCloudService, createMockExternalAsset } from '$lib/test/config';
+import { createFileDropEvent } from '$lib/test/drop';
 
 import AssetList from './asset-list.svelte';
 
@@ -24,39 +29,6 @@ const assets = [
   createMockExternalAsset({ fileName: 'b.png' }),
 ];
 
-/**
- * Build a drop event carrying the given files.
- * @param {File[]} files Files.
- * @returns {Event} Event.
- */
-const createDropEvent = (files) => {
-  const event = new Event('drop', { bubbles: true, cancelable: true });
-
-  Object.defineProperty(event, 'dataTransfer', {
-    value: {
-      dropEffect: '',
-      items: files.map((file) => ({
-        /**
-         * Get the entry.
-         * @returns {any} File entry.
-         */
-        webkitGetAsEntry: () => ({
-          name: file.name,
-          isFile: true,
-          /**
-           * Read the file.
-           * @param {(file: File) => void} callback Callback.
-           * @returns {void} Nothing.
-           */
-          file: (callback) => callback(file),
-        }),
-      })),
-    },
-  });
-
-  return event;
-};
-
 describe('AssetList', () => {
   beforeEach(() => {
     prefs.apiKeys = {};
@@ -64,8 +36,57 @@ describe('AssetList', () => {
     currentView.current = { type: 'grid' };
     selectedCloudService.current = createMockCloudService({ upload: vi.fn() });
     externalAssets.current = [...assets];
+    externalFolders.current = [];
+    selectedExternalDirPath.current = '';
+    focusedExternalAsset.current = undefined;
+    focusedExternalSubfolder.current = undefined;
     externalAssetsError.current = undefined;
     uploadingExternalAssets.current = { files: [] };
+  });
+
+  test('lists the subfolders ahead of the assets on a service with folder support', async () => {
+    selectedCloudService.current = createMockCloudService({ browse: vi.fn(), upload: vi.fn() });
+    externalAssets.current = [
+      createMockExternalAsset({ fileName: 'a.png', folder: 'images' }),
+      createMockExternalAsset({ fileName: 'b.png', folder: 'images/2024' }),
+    ];
+    externalFolders.current = ['images/empty', 'docs'];
+    selectedExternalDirPath.current = 'images';
+    focusedExternalSubfolder.current = { name: '2024', path: 'images/2024' };
+
+    const { container } = await render(AssetList);
+    const grid = page.getByRole('grid', { name: 'Assets' });
+
+    // The folder rows, then the assets right in the folder, numbered in that order
+    await expect.element(grid).toHaveAttribute('aria-rowcount', '3');
+    await expect
+      .element(grid.getByRole('row', { name: '2024' }))
+      .toHaveAttribute('aria-rowindex', '1');
+    await expect
+      .element(grid.getByRole('row', { name: 'empty' }))
+      .toHaveAttribute('aria-rowindex', '2');
+    await expect
+      .element(grid.getByRole('row', { name: 'a.png' }))
+      .toHaveAttribute('aria-rowindex', '3');
+    expect(grid.getByRole('row', { name: 'b.png' }).elements()).toHaveLength(0);
+    expect(grid.getByRole('row', { name: 'docs' }).elements()).toHaveLength(0);
+
+    // A click on the blank area takes the focus off the folder
+    /** @type {HTMLElement} */ (container.querySelector('.list-container')).click();
+    await expect.poll(() => focusedExternalSubfolder.current).toBeUndefined();
+  });
+
+  test('shows the grid for an empty folder that has subfolders', async () => {
+    selectedCloudService.current = createMockCloudService({ browse: vi.fn(), upload: vi.fn() });
+    externalAssets.current = [];
+    externalFolders.current = ['empty'];
+
+    await render(AssetList);
+
+    const grid = page.getByRole('grid', { name: 'Assets' });
+
+    await expect.element(grid).toHaveAttribute('aria-rowcount', '1');
+    await expect.element(grid.getByRole('row', { name: 'empty' })).toBeInTheDocument();
   });
 
   test('lists the assets, accepting dropped files', async () => {
@@ -79,10 +100,46 @@ describe('AssetList', () => {
     const file = new File(['x'], 'c.png', { type: 'image/png' });
 
     /** @type {HTMLElement} */ (container.querySelector('.drop-target')).dispatchEvent(
-      createDropEvent([file]),
+      createFileDropEvent([file]),
     );
 
     await expect.poll(() => uploadingExternalAssets.current.files).toEqual([file]);
+  });
+
+  test('groups the assets as the view settings say', async () => {
+    externalAssets.current = [
+      createMockExternalAsset({
+        fileName: 'a.png',
+        asset: {
+          id: 'https://cdn.example.com/a.png',
+          downloadURL: 'https://cdn.example.com/a.png',
+        },
+      }),
+      createMockExternalAsset({
+        fileName: 'b.pdf',
+        asset: {
+          id: 'https://docs.example.com/b.pdf',
+          downloadURL: 'https://docs.example.com/b.pdf',
+        },
+      }),
+    ];
+    currentView.current = { type: 'list', group: { field: 'domain' } };
+
+    await render(AssetList);
+
+    const cdn = page.getByRole('rowgroup', { name: 'cdn.example.com' });
+    const docs = page.getByRole('rowgroup', { name: 'docs.example.com' });
+
+    await expect.element(cdn.getByRole('row', { name: 'a.png' })).toBeInTheDocument();
+    await expect.element(docs.getByRole('row', { name: 'b.pdf' })).toBeInTheDocument();
+    expect(page.getByRole('rowgroup').elements()).toHaveLength(2);
+    // The rows are numbered across the groups, as they make up one grid
+    await expect
+      .element(cdn.getByRole('row', { name: 'a.png' }))
+      .toHaveAttribute('aria-rowindex', '1');
+    await expect
+      .element(docs.getByRole('row', { name: 'b.pdf' }))
+      .toHaveAttribute('aria-rowindex', '2');
   });
 
   test('offers to upload when the service is empty', async () => {
