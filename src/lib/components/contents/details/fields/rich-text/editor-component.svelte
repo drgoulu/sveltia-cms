@@ -368,6 +368,16 @@
       return vals.doi || vals._primary ? `Altmetric : ${vals.doi || vals._primary}` : label;
     }
 
+    if (componentName === 'hugo-3dmol') {
+      const id = vals.cid
+        ? `cid:${vals.cid}`
+        : vals.pdb
+          ? `pdb:${vals.pdb}`
+          : vals.src || vals._primary || '';
+
+      return id ? `3Dmol : ${id}` : label;
+    }
+
     if (displayField && vals[displayField.name]) {
       const val = String(vals[displayField.name]).trim();
 

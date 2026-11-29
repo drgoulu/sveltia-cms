@@ -4,6 +4,7 @@ import {
   ALL_HUGO_COMPONENTS,
   escapeHtml,
   formatHugoArgs,
+  HUGO_3DMOL_COMPONENT,
   HUGO_ALTMETRIC_COMPONENT,
   HUGO_COMPONENT_NAMES,
   HUGO_DAILYMOTION_COMPONENT,
@@ -94,8 +95,8 @@ describe('hugo shortcodes utilities', () => {
 });
 
 describe('hugo components definitions', () => {
-  it('exports all 9 components', () => {
-    expect(ALL_HUGO_COMPONENTS).toHaveLength(9);
+  it('exports all 10 components', () => {
+    expect(ALL_HUGO_COMPONENTS).toHaveLength(10);
     expect(HUGO_COMPONENT_NAMES).toEqual([
       'hugo-figure',
       'hugo-youtube',
@@ -103,6 +104,7 @@ describe('hugo components definitions', () => {
       'hugo-dailymotion',
       'hugo-openbook',
       'hugo-altmetric',
+      'hugo-3dmol',
       'hugo-gist',
       'hugo-highlight',
       'hugo-generic',
@@ -212,6 +214,35 @@ describe('hugo components definitions', () => {
       const props = HUGO_ALTMETRIC_COMPONENT.fromBlock(match);
       const preview = HUGO_ALTMETRIC_COMPONENT.toPreview(props);
       expect(preview).toContain('10.1038/nature.2012.9806');
+    });
+  });
+
+  describe('hugo-3dmol', () => {
+    it('matches and previews named molecule or 3dmol shortcode', () => {
+      const input = '{{< molecule cid="2519" show_reference="true" >}}';
+      const match = input.match(HUGO_3DMOL_COMPONENT.pattern);
+      expect(match).not.toBeNull();
+
+      const props = HUGO_3DMOL_COMPONENT.fromBlock(match);
+      expect(props.cid).toBe('2519');
+      expect(props.show_reference).toBe('true');
+
+      const preview = HUGO_3DMOL_COMPONENT.toPreview(props);
+      expect(preview).toContain('3dmol.org/viewer.html?cid=2519');
+      expect(preview).toContain('pubchem.ncbi.nlm.nih.gov/compound/2519');
+    });
+
+    it('matches positional 3dmol shortcode and serializes cleanly', () => {
+      const input = '{{< 3dmol "4N8T" "cartoon:color=spectrum" >}}';
+      const match = input.match(HUGO_3DMOL_COMPONENT.pattern);
+      expect(match).not.toBeNull();
+
+      const props = HUGO_3DMOL_COMPONENT.fromBlock(match);
+      expect(props.pdb).toBe('4N8T');
+      expect(props.style).toBe('cartoon:color=spectrum');
+      expect(HUGO_3DMOL_COMPONENT.toBlock(props)).toBe(
+        '{{< 3dmol pdb="4N8T" style="cartoon:color=spectrum" >}}',
+      );
     });
   });
 

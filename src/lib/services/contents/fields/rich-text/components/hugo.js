@@ -403,6 +403,168 @@ export const HUGO_ALTMETRIC_COMPONENT = {
 };
 
 /**
+ * Resolve positional or named arguments for 3Dmol / molecule shortcodes.
+ * @param {Record<string, any>} parsed Parsed arguments from `parseHugoArgs`.
+ * @returns {Record<string, any>} Normalized 3Dmol fields.
+ */
+const normalize3DmolArgs = (parsed) => {
+  const result = { ...parsed };
+  let cid = result.cid || '';
+  let pdb = result.pdb || '';
+  let src = result.src || result.href || result.url || result.file || '';
+  const raw = result._primary || '';
+
+  if (!cid && !pdb && !src && raw) {
+    if (/^cid:/i.test(raw)) {
+      cid = raw.replace(/^cid:/i, '');
+    } else if (/^pdb:/i.test(raw)) {
+      pdb = raw.replace(/^pdb:/i, '');
+    } else if (raw.includes('/') || raw.includes('.')) {
+      src = raw;
+    } else if (/^\d+$/.test(raw)) {
+      cid = raw;
+    } else if (/^[0-9A-Za-z]{4}$/.test(raw)) {
+      pdb = raw;
+    } else {
+      src = raw;
+    }
+
+    delete result._pos_0;
+    delete result._primary;
+  }
+
+  let style = result.style || '';
+
+  if (!style && result._pos_1) {
+    style = result._pos_1;
+  }
+
+  delete result._pos_1;
+
+  return {
+    cid,
+    pdb,
+    src,
+    style,
+    height: result.height || '',
+    spin: result.spin ?? '',
+    caption: result.caption || '',
+    show_reference: result.show_reference ?? '',
+    ...result,
+    cid,
+    pdb,
+    src,
+    style,
+  };
+};
+
+/**
+ * Hugo 3Dmol / Molecule shortcode component definition (3dmol4hugo module).
+ * Supports {{< 3dmol ... >}} and {{< molecule ... >}}
+ * @type {EditorComponentDefinition}
+ */
+export const HUGO_3DMOL_COMPONENT = {
+  id: 'hugo-3dmol',
+  label: '3Dmol (Hugo)',
+  collapsed: true,
+  pattern: /{{[<%]\s*(?:3dmol|molecule)\s+([^>%]+?)\s*[>%]}}/,
+  fromBlock: (match) => normalize3DmolArgs(parseHugoArgs(match[1])),
+  toBlock: (obj) => {
+    const cleanObj = { ...obj };
+
+    if (cleanObj.cid || cleanObj.pdb || cleanObj.src) {
+      delete cleanObj._pos_0;
+      delete cleanObj._primary;
+    }
+
+    if (cleanObj.style) {
+      delete cleanObj._pos_1;
+    }
+
+    const args = formatHugoArgs(cleanObj, ['href', 'url', 'file']);
+
+    return `{{< 3dmol${args ? ` ${args}` : ''} >}}`;
+  },
+  toPreview: (obj) => {
+    const normalized = normalize3DmolArgs(obj);
+    const { cid, pdb, src } = normalized;
+    const style = normalized.style || 'stick:radius=0.15;sphere:scale=0.3';
+    const height = normalized.height || '350px';
+    const bg = normalized.bg || normalized.background || '0xffffff';
+    const caption = normalized.caption || '';
+
+    let refLabel = caption;
+    let refUrl = '';
+
+    if (cid) {
+      if (!refLabel) refLabel = `PubChem CID: ${cid}`;
+      refUrl = `https://pubchem.ncbi.nlm.nih.gov/compound/${encodeURIComponent(cid)}`;
+    } else if (pdb) {
+      if (!refLabel) refLabel = `PDB: ${pdb.toUpperCase()}`;
+      refUrl = `https://www.rcsb.org/structure/${encodeURIComponent(pdb.toUpperCase())}`;
+    } else if (src) {
+      if (!refLabel) refLabel = src.split('/').pop() || src;
+      refUrl = src;
+    }
+
+    if (cid || pdb || /^https?:\/\//i.test(src)) {
+      const params = [];
+
+      if (cid) params.push(`cid=${encodeURIComponent(cid)}`);
+      else if (pdb) params.push(`pdb=${encodeURIComponent(pdb)}`);
+      else if (src) params.push(`url=${encodeURIComponent(src)}`);
+
+      if (normalized.type) params.push(`type=${encodeURIComponent(normalized.type)}`);
+      if (normalized.select) params.push(`select=${encodeURIComponent(normalized.select)}`);
+      if (style) params.push(`style=${encodeURIComponent(style)}`);
+      if (normalized.surface) params.push(`surface=${encodeURIComponent(normalized.surface)}`);
+      if (bg) params.push(`background=${encodeURIComponent(bg)}`);
+
+      const viewerUrl = `https://3dmol.org/viewer.html?${params.join('&')}`;
+      const heightCss = height.endsWith('px') || height.endsWith('%') ? height : `${height}px`;
+
+      return (
+        '<div style="border:1px solid #e2e8f0;border-radius:8px;overflow:hidden;margin:1.2em 0;background:#ffffff;">' +
+        `<iframe src="${escapeAttr(viewerUrl)}" style="width:100%;height:${escapeAttr(heightCss)};border:0;display:block;"></iframe>` +
+        (refLabel
+          ? '<div style="padding:6px 12px;background:#f8fafc;border-top:1px solid #e2e8f0;text-align:center;font-family:monospace;font-size:0.85em;">' +
+            (refUrl
+              ? `<a href="${escapeAttr(refUrl)}" target="_blank" rel="noopener" style="color:#2563eb;text-decoration:underline;">${escapeHtml(refLabel)}</a>`
+              : escapeHtml(refLabel)) +
+            '</div>'
+          : '') +
+        '</div>'
+      );
+    }
+
+    const displayId = refLabel || cid || pdb || src || '(non défini)';
+
+    return (
+      '<div style="border:1px solid #e2e8f0;border-radius:8px;padding:12px 16px;margin:1.2em 0;display:flex;gap:12px;align-items:center;background:#f8fafc;">' +
+      '<span style="font-size:26px;">🧬</span>' +
+      `<div><div style="font-weight:600;color:#0f172a;">Molécule 3Dmol : ${escapeHtml(displayId)}</div>` +
+      `<div style="font-size:0.85em;color:#64748b;font-family:monospace;">style="${escapeHtml(style)}"</div></div>` +
+      '</div>'
+    );
+  },
+  fields: [
+    { label: 'PubChem CID (cid)', name: 'cid', widget: 'string', required: false },
+    { label: 'Code PDB (pdb)', name: 'pdb', widget: 'string', required: false },
+    { label: 'Fichier moléculaire (src)', name: 'src', widget: 'string', required: false },
+    { label: 'Style 3Dmol (style)', name: 'style', widget: 'string', required: false },
+    { label: 'Hauteur (height)', name: 'height', widget: 'string', required: false },
+    { label: 'Rotation auto (spin)', name: 'spin', widget: 'string', required: false },
+    { label: 'Légende (caption)', name: 'caption', widget: 'string', required: false },
+    {
+      label: 'Afficher la référence (show_reference)',
+      name: 'show_reference',
+      widget: 'string',
+      required: false,
+    },
+  ],
+};
+
+/**
  * Hugo GitHub Gist shortcode component definition.
  * Supports {{< gist user id [file] >}}
  * @type {EditorComponentDefinition}
@@ -478,7 +640,7 @@ export const HUGO_GENERIC_COMPONENT = {
   collapsed: true,
   trigger: 'none',
   pattern:
-    /{{[<%]\s*(?!(?:\/|highlight|figure|youtube|vimeo|dailymotion|openbook|altmetric|gist)\b)([a-zA-Z0-9_-]+)(?:\s+([^>%]*?))?\s*[>%]}/,
+    /{{[<%]\s*(?!(?:\/|highlight|figure|youtube|vimeo|dailymotion|openbook|altmetric|3dmol|molecule|gist)\b)([a-zA-Z0-9_-]+)(?:\s+([^>%]*?))?\s*[>%]}/,
   fromBlock: (match) => ({
     name: match[1],
     args: match[2] || '',
@@ -539,6 +701,7 @@ export const ALL_HUGO_COMPONENTS = [
   HUGO_DAILYMOTION_COMPONENT,
   HUGO_OPENBOOK_COMPONENT,
   HUGO_ALTMETRIC_COMPONENT,
+  HUGO_3DMOL_COMPONENT,
   HUGO_GIST_COMPONENT,
   HUGO_HIGHLIGHT_COMPONENT,
   HUGO_GENERIC_COMPONENT,
